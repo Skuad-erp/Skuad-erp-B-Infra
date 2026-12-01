@@ -1,6 +1,6 @@
 name: CI
 
-# main 반영 전후의 빌드와 테스트 검증
+# main 반영 전후의 빌드와 테스트 검증 및 main 이미지 발행
 on:
   pull_request:
     branches: [main]
@@ -11,9 +11,9 @@ on:
 permissions:
   contents: read
 
-# 같은 PR 또는 브랜치의 이전 CI 실행 취소
+# 같은 PR에 새 커밋이 추가되면 이전 CI를 취소하고, main Push는 각각 실행
 concurrency:
-  group: ci-${{ github.workflow }}-${{ github.ref }}
+  group: ci-${{ github.workflow }}-${{ github.event_name == 'pull_request' && github.ref || github.run_id }}
   cancel-in-progress: true
 
 jobs:
@@ -22,7 +22,7 @@ jobs:
     runs-on: ubuntu-latest
 
     steps:
-      - name: 저장소 코드 확인
+      - name: 저장소 코드 가져오기
         uses: actions/checkout@v6
 
       - name: Java 17과 Gradle 캐시 설정
@@ -37,3 +37,49 @@ jobs:
 
       - name: Gradle 빌드 및 테스트
         run: ./gradlew build --no-daemon
+
+  build-image:
+    name: PR 이미지 빌드 검증
+    needs: build-and-test
+    if: github.event_name == 'pull_request'
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: 저장소 코드 가져오기
+        uses: actions/checkout@v6
+
+      # PR에서는 Docker 이미지 빌드만 검증하고 GHCR에 업로드하지 않음
+      - name: Docker 이미지 빌드
+        run: docker build -t ghcr.io/skuad-erp/gateway:${{ github.sha }} .
+
+  publish-image:
+    name: GHCR 이미지 발행
+    needs: build-and-test
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+
+    # main 검증 성공 후 GHCR에 이미지를 업로드하는 작업에만 패키지 쓰기 권한 부여
+    permissions:
+      contents: read
+      packages: write
+
+    steps:
+      - name: 저장소 코드 확인
+        uses: actions/checkout@v6
+
+      # GHCR 패키지와 GitHub 소스 저장소(Infra 레포) 연결을 위한 URL 라벨
+      # 이미지가 생성된 커밋을 추적하기 위한 SHA 태그 지정
+      - name: Docker 이미지 빌드
+        run: >-
+          docker build
+          --label org.opencontainers.image.source=${{ github.server_url }}/${{ github.repository }}
+          -t ghcr.io/skuad-erp/gateway:${{ github.sha }} .
+
+      - name: GHCR 로그인
+        env:
+          GHCR_USERNAME: ${{ github.actor }}
+          GHCR_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: printf '%s' "$GHCR_TOKEN" | docker login ghcr.io --username "$GHCR_USERNAME" --password-stdin
+
+      - name: 커밋별 Docker 이미지 업로드
+        run: docker push ghcr.io/skuad-erp/gateway:${{ github.sha }}
