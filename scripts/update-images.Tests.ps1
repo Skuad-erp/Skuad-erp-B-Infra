@@ -209,7 +209,7 @@ function Reset-Scenario {
     # 갱신 시도 파일과 이전 성공 버전 백업 파일의 경로 순회
     foreach ($path in @($attemptPath, $previousPath)) {
         # 이전 테스트에서 생성한 파일이 존재하면 삭제
-        if (Test-Path -LiteralPath $path) { Remove-Item -LiteralPath $path }
+        if (Test-Path -LiteralPath $path) { Remove-Item -LiteralPath $path -Force }
     }
 
     # 터미널에 기존 이미지 환경변수가 남아 있는 상황을 재현하기 위해 가상의 기존 값 설정
@@ -418,7 +418,7 @@ try {
     Reset-Scenario
 
     # 초기화 과정에서 생성된 기존 성공 버전 파일을 삭제하여 최초 실행 상황 재현
-    Remove-Item -LiteralPath $versionsPath
+    Remove-Item -LiteralPath $versionsPath -Force
 
     # 두 서비스의 SHA를 직접 지정하여 테스트 대상 스크립트 실행
     & $scriptPath -GatewayVersion ('a' * 40) -UserAuthVersion ('b' * 40)
@@ -514,7 +514,7 @@ try {
     Reset-Scenario
 
     # 테스트용 .env 파일을 삭제하여 필수 실행 환경설정이 누락된 상황 재현
-    Remove-Item -LiteralPath (Join-Path $testRoot '.env')
+    Remove-Item -LiteralPath (Join-Path $testRoot '.env') -Force
 
     # 필수 실행 환경설정 파일 검사에서 예상한 오류 메시지가 발생하는지 검증
     Assert-UpdateFailure -ExpectedMessage '.env를 먼저 작성해 주세요.'
