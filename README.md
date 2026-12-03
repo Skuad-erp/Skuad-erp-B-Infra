@@ -1,41 +1,18 @@
 # SKUad ERP Infra
 
-SKUad ERP의 공통 인프라 구성 및 실행 가이드
+Skuad ERP의 Gateway와 통합 실행 환경
 
 ## 실행 준비
 
-- Docker Desktop의 Linux 컨테이너 환경 또는 Docker Engine
+- Docker Desktop 또는 Docker Engine (Linux 컨테이너 실행 환경)
 - 명령 실행 위치: 이 레포의 최상위 폴더
+- 이미지 자동 갱신: PowerShell 5.1 이상, GitHub CLI(`gh`)
 
-## 로컬 이미지 빌드와 실행
-
-```shell
-docker build -t skuad-gateway:local .
-docker run --rm -p 127.0.0.1:18080:8080 skuad-gateway:local
-```
-
-- 포트 연결: 로컬 PC의 `18080` → 컨테이너 내부의 `8080`
-- 포트 충돌 시 호스트 포트 `18080`만 변경, 컨테이너 내부 포트 `8080` 유지
-
-기동 확인: 브라우저에서 [헬스 체크](http://localhost:18080/actuator/health) 접속 후 HTTP 200과 응답의 `status: "UP"` 확인
-
-- 로그 확인: 실행 터미널
-- 종료: `Ctrl+C`, 종료 후 컨테이너 자동 제거
-
-## CI와 이미지 업로드
-
-| 실행 조건 | 처리 |
-| --- | --- |
-| `main` 대상 PR | Gradle 빌드와 테스트 성공 후 Docker 이미지 빌드 검증, 업로드 없음 |
-| `main` push | Gradle 빌드와 테스트 성공 후 커밋 SHA 태그의 이미지를 GHCR에 업로드 |
-
-## GHCR 이미지 내려받기와 실행
-
-### 비공개 이미지 조회 인증
+## GHCR 이미지 조회 인증
 
 | 항목 | 조건 |
 | --- | --- |
-| GitHub 계정 | 해당 패키지의 읽기 권한 보유 |
+| GitHub 계정 | 실행할 서비스의 GHCR 패키지 읽기 권한 보유 |
 | 인증 토큰 | `read:packages` 권한의 Personal access token (classic) |
 
 `YOUR_GITHUB_USERNAME`을 본인 GitHub 아이디로 교체 후 실행, Password 입력란에 토큰 입력
@@ -44,23 +21,142 @@ docker run --rm -p 127.0.0.1:18080:8080 skuad-gateway:local
 docker login ghcr.io --username YOUR_GITHUB_USERNAME
 ```
 
-### SHA 이미지 실행
+## Compose 실행
 
-- `MAIN_COMMIT_SHA`: **main의 GHCR 업로드 작업이 성공한 40자리 커밋 SHA**로 교체
-- 로컬 예시 실행 중이면 `Ctrl+C`로 종료 후 실행
+### 환경설정
+
+`.env.example`을 `.env`로 복사 후 아래 값 설정
+
+| 환경변수 | 내용 |
+| --- | --- |
+| `GATEWAY_PORT` | 로컬 PC의 Gateway 접속 포트, 기본 `18080` |
+| `USER_AUTH_DB_NAME` | User/Auth DB 이름, `skuad_user` |
+| `USER_AUTH_DB_USERNAME` | Compose 전용 DB 계정 |
+| `USER_AUTH_DB_PASSWORD` | Compose 전용 DB 비밀번호 |
+| `SEED_USER_ENABLED` | 초기 사용자 계정 자동 생성 여부, 기본 `true` |
+| `SEED_USER_PASSWORD` | 신규 초기 계정의 공통 비밀번호, 조건은 `.env.example` 참고 |
+
+- 초기 사용자: ADMIN 포함 8명, 재실행 시 기존 계정 유지와 누락 계정만 생성
+- DB 계정과 비밀번호: 빈 DB의 최초 초기화 시 적용, 기존 DB는 `.env` 변경만으로 변경되지 않음
+- 연결: Gateway만 `127.0.0.1`에 공개, 업무 서비스와 DB는 Compose 내부 네트워크 사용
+
+### 스크립트로 실행
+
+- 실행 순서: 이미지 SHA 선택 → Compose 구성 검증 → 이미지 다운로드 → 컨테이너 갱신과 헬스 체크
+- 최초 실행과 이후 갱신에 같은 스크립트 사용, 정상 기동 확인은 최대 180초 대기
+- `.env` 유지, 성공한 이미지 SHA는 `.env.images`에 자동 기록
+
+#### 최신 이미지로 실행
+
+서비스별 main의 빌드, 테스트 및 이미지 발행까지 성공한 최신 SHA 자동 선택
+
+GitHub CI 조회용 최초 인증 (Docker 로그인과 별도)
+
+```shell
+gh auth login
+```
+
+```powershell
+.\scripts\update-images.ps1
+```
+
+#### 특정 이미지 버전으로 실행
+
+`GATEWAY_SHA`, `USER_AUTH_SHA`를 실행할 이미지의 40자리 커밋 SHA로 교체
+
+```powershell
+.\scripts\update-images.ps1 -GatewayVersion GATEWAY_SHA -UserAuthVersion USER_AUTH_SHA
+```
+
+- 두 서비스의 SHA를 모두 지정하면 GitHub CI 조회 생략
+- 한 서비스의 SHA만 지정하면 나머지는 최신 발행 성공 SHA 자동 선택
+
+### Compose 직접 실행
+
+- `.env.images`가 없으면 `.env.images.example`을 복사하고 서비스별 이미지 SHA 입력
+- 현재 터미널의 환경변수가 파일보다 우선 적용되므로 실행 전 확인
+
+```shell
+docker compose --env-file .env --env-file .env.images up -d --wait --wait-timeout 180
+```
+
+### 상태 확인과 종료
+
+```shell
+docker compose --env-file .env --env-file .env.images ps
+docker compose --env-file .env --env-file .env.images logs --tail 100 user-auth
+```
+
+- 기동 확인: [Gateway 헬스 체크](http://localhost:18080/actuator/health)의 HTTP 200과 `status: "UP"`
+- `GATEWAY_PORT` 변경 시 접속 주소의 포트도 변경
+
+일반 종료: 컨테이너와 네트워크 제거, DB 볼륨과 데이터 유지
+
+```shell
+docker compose --env-file .env --env-file .env.images down
+```
+
+데이터 초기화: **DB 볼륨과 저장 데이터 삭제**
+
+```shell
+docker compose --env-file .env --env-file .env.images down --volumes
+```
+
+### 갱신 실패 확인
+
+| 기록 파일 | 내용 |
+| --- | --- |
+| `.env.images` | 마지막으로 정상 기동한 SHA |
+| `.env.images.previous` | 갱신 직전 성공 SHA의 백업 |
+| `.env.images.attempt` | 진행 중이거나 실패한 갱신의 시도 SHA |
+
+- 조회, 구성 검증과 이미지 다운로드 실패: 컨테이너 갱신 중단
+- 갱신 후 기동 실패: 일부 컨테이너가 변경됐을 수 있으며 자동 롤백 없이 DB 볼륨 유지
+- 실패 상태 확인: 아래 명령 사용 (`.env.images.attempt`가 생성된 경우)
+
+```shell
+docker compose --env-file .env --env-file .env.images.attempt ps -a
+docker compose --env-file .env --env-file .env.images.attempt logs --tail 100
+```
+
+원인 수정 후 갱신 명령 재실행. 이전 버전 복구는 DB 스키마와 이전 이미지의 호환성 확인 후 위의 특정 SHA 지정 명령 사용
+
+## Gateway 단독 실행
+
+### 로컬 이미지 빌드와 실행
+
+```shell
+docker build -t skuad-gateway:local .
+docker run --rm -p 127.0.0.1:18080:8080 skuad-gateway:local
+```
+
+### GHCR 이미지 실행
+
+- `MAIN_COMMIT_SHA`: **main의 GHCR 발행 작업이 성공한 40자리 커밋 SHA**로 교체
 
 ```shell
 docker run --rm -p 127.0.0.1:18080:8080 ghcr.io/skuad-erp/gateway:MAIN_COMMIT_SHA
 ```
 
-- 로컬에 이미지가 없으면 실행 시 자동 내려받기
-- 기동 확인과 종료: 로컬 실행과 동일
+- 실행 전 같은 호스트 포트의 Compose Gateway 또는 단독 컨테이너 종료 필요
+- 포트 연결: 로컬 PC의 `18080` → 컨테이너 내부의 `8080`, 충돌 시 호스트 포트만 변경
+- 이미지가 로컬에 없으면 실행 시 자동 다운로드
+- 종료: `Ctrl+C`, 종료 후 컨테이너 자동 제거
+
+## CI와 이미지 발행
+
+| 실행 조건 | 처리 |
+| --- | --- |
+| `main` 대상 PR | 이미지 갱신 스크립트 검증과 Gradle 빌드 및 테스트 성공 후 이미지 빌드 검증, 발행 없음 |
+| `main` push | 이미지 갱신 스크립트 검증과 Gradle 빌드 및 테스트 성공 후 SHA 이미지의 GHCR 발행 |
 
 ## 로컬 빌드와 테스트
 
 실행 환경: JDK 17, PowerShell
 
 ```powershell
+.\scripts\update-images.Tests.ps1
 .\gradlew.bat build --no-daemon
 ```
 
+스크립트 검증에는 실제 GitHub 조회와 Docker 실행 불필요
