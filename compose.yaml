@@ -1,0 +1,86 @@
+services:
+  # === gateway: API 요청 진입점 ===
+  gateway:
+    # 실행할 GHCR 이미지 및 버전 지정
+    image: ghcr.io/skuad-erp/gateway:${GATEWAY_VERSION:?GATEWAY_VERSION_설정_필요}
+
+    # Gateway의 로컬 접근 포트 (컨테이너 내부 포트는 8080)
+    ports:
+      - "127.0.0.1:${GATEWAY_PORT:-18080}:8080"
+
+    # 서비스 실행 의존성 (초기 기동 순서) 정의
+    depends_on:
+      user-auth:
+        condition: service_healthy
+
+    # 헬스 체크 (지정된 명령어로 컨테이너 내부 애플리케이션의 정상 동작 여부를 주기적으로 검사)
+    healthcheck:
+      test: ["CMD", "curl", "--fail", "--silent", "--max-time", "3", "--output", "/dev/null", "http://localhost:8080/actuator/health"]
+      interval: 10s
+      timeout: 5s
+      retries: 6
+      start_period: 60s
+
+    # 재시작 정책: 컨테이너 종료 시 자동 재시작 (사용자의 명시적 중지 제외)
+    restart: unless-stopped
+
+  # === user-auth: 사용자 및 인증 서비스 ===
+  user-auth:
+    # 실행할 GHCR 이미지 및 버전 지정
+    image: ghcr.io/skuad-erp/user-auth:${USER_AUTH_VERSION:?USER_AUTH_VERSION_설정_필요}
+
+    # 컨테이너 내부에 전달할 환경변수 정의 (Compose 전용 DB에 연결)
+    environment:
+      DB_URL: jdbc:postgresql://user-auth-db:5432/${USER_AUTH_DB_NAME:?USER_AUTH_DB_NAME 설정 필요}
+      DB_USERNAME: ${USER_AUTH_DB_USERNAME:?USER_AUTH_DB_USERNAME 설정 필요}
+      DB_PASSWORD: ${USER_AUTH_DB_PASSWORD:?USER_AUTH_DB_PASSWORD 설정 필요}
+      SEED_USER_ENABLED: ${SEED_USER_ENABLED:-true}
+      SEED_USER_PASSWORD: ${SEED_USER_PASSWORD:-}
+
+    # 서비스 실행 의존성 (초기 기동 순서) 정의
+    depends_on:
+      user-auth-db:
+        condition: service_healthy
+
+    # 헬스 체크
+    healthcheck:
+      test: ["CMD", "curl", "--fail", "--silent", "--max-time", "3", "--output", "/dev/null", "http://localhost:8080/actuator/health"]
+      interval: 10s
+      timeout: 5s
+      retries: 6
+      start_period: 60s
+
+    # 재시작 정책
+    restart: unless-stopped
+
+  # === user-auth-db: User/Auth DB ===
+  user-auth-db:
+    # 공식 이미지 사용
+    image: postgres:17-alpine
+
+    # PostgreSQL 공식 이미지가 DB를 최초 초기화할 때 사용
+    # User/Auth와 PostgreSQL이 동일한 Infra 환경변수 참조
+    environment:
+      POSTGRES_DB: ${USER_AUTH_DB_NAME:?USER_AUTH_DB_NAME 설정 필요}
+      POSTGRES_USER: ${USER_AUTH_DB_USERNAME:?USER_AUTH_DB_USERNAME 설정 필요}
+      POSTGRES_PASSWORD: ${USER_AUTH_DB_PASSWORD:?USER_AUTH_DB_PASSWORD 설정 필요}
+
+    # 컨테이너 재생성 후에도 User/Auth DB 데이터 유지 (정의된 볼륨 연결)
+    volumes:
+      - user-auth-data:/var/lib/postgresql/data
+
+    # 헬스 체크 (Spring Boot 서버가 아니라 PostgreSQL을 검사)
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -h 127.0.0.1 -U \"$${POSTGRES_USER}\" -d \"$${POSTGRES_DB}\""]
+      interval: 5s
+      timeout: 5s
+      retries: 6
+      start_period: 10s
+
+    # 재시작 정책
+    restart: unless-stopped
+
+
+# Compose에서 사용할 명명된 볼륨 정의
+volumes:
+  user-auth-data:

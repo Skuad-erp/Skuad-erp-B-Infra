@@ -25,6 +25,10 @@ jobs:
       - name: 저장소 코드 가져오기
         uses: actions/checkout@v6
 
+      - name: 이미지 갱신 스크립트 검증
+        shell: pwsh
+        run: ./scripts/update-images.Tests.ps1
+
       - name: Java 17과 Gradle 캐시 설정
         uses: actions/setup-java@v5
         with:
