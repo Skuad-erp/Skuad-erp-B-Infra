@@ -35,10 +35,13 @@ docker login ghcr.io --username YOUR_GITHUB_USERNAME
 | `USER_AUTH_DB_PASSWORD` | Compose 전용 DB 비밀번호 |
 | `SEED_USER_ENABLED` | 초기 사용자 계정 자동 생성 여부, 기본 `true` |
 | `SEED_USER_PASSWORD` | 신규 초기 계정의 공통 비밀번호, 조건은 `.env.example` 참고 |
+| `AUTH_ISSUER_URI` | 토큰 발급자, 로컬 Compose는 `http://user-auth:8080` |
+| `AUTH_PRIVATE_KEY` | User/Auth의 RSA 서명용 개인키, 준비 방법은 [User/Auth README](https://github.com/Skuad-erp/Skuad-erp-B-User-auth#실행-준비) 참고 |
 
 - 초기 사용자: ADMIN 포함 8명, 재실행 시 기존 계정 유지와 누락 계정만 생성
 - DB 계정과 비밀번호: 빈 DB의 최초 초기화 시 적용, 기존 DB는 `.env` 변경만으로 변경되지 않음
-- 연결: Gateway만 `127.0.0.1`에 공개, 업무 서비스와 DB는 Compose 내부 네트워크 사용
+- 연결: Gateway만 `127.0.0.1`에 공개, 백엔드 서비스와 DB는 Compose 내부 네트워크 사용
+- 기존 Access 토큰 검증을 위해 재기동과 이미지 갱신 시 동일한 개인키 유지
 
 ### 스크립트로 실행
 
