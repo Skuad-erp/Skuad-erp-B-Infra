@@ -127,8 +127,8 @@ class GatewayRoutingTest {
 
     // 경로 그룹 안의 404: 대상 서비스의 상태와 본문을 그대로 전달
     @Test
-    @DisplayName("대상 서비스 404 응답의 원형 전달")
-    void 대상_서비스_404_응답의_원형_전달() {
+    @DisplayName("대상 서비스가 보낸 404 응답을 그대로 전달")
+    void 대상_서비스가_보낸_404_응답을_그대로_전달() {
         client.get().uri("/api/items/missing")
                 .exchange()
                 .expectStatus().isNotFound()
@@ -138,8 +138,8 @@ class GatewayRoutingTest {
 
     // 경로 그룹 안의 405: 대상 서비스의 상태와 Allow 헤더를 그대로 전달
     @Test
-    @DisplayName("대상 서비스 405 응답과 Allow 헤더의 원형 전달")
-    void 대상_서비스_405_응답과_Allow_헤더의_원형_전달() {
+    @DisplayName("대상 서비스가 보낸 405 응답과 Allow 헤더를 그대로 전달")
+    void 대상_서비스가_보낸_405_응답과_Allow_헤더를_그대로_전달() {
         client.delete().uri("/api/auth/app/method-not-allowed")
                 .exchange()
                 .expectStatus().isEqualTo(405)
