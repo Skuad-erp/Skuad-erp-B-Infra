@@ -1,3 +1,41 @@
 spring:
   application:
     name: gateway-service
+
+  cloud:
+    gateway:
+      server:
+        webflux:
+          # 대상 서비스 호출 제한: 연결 2초, 응답 10초 (초과 시 자동 재시도 없음)
+          httpclient:
+            connect-timeout: 2000
+            response-timeout: 10s
+
+          # 서비스별 경로 그룹 라우팅
+          # 그룹 안의 API 존재 여부와 HTTP 메서드는 대상 서비스가 판정
+          # 컬렉션은 경로 자체와 하위 경로, dashboard는 정확한 경로만 등록
+          routes:
+            - id: user-auth
+              uri: ${USER_AUTH_URI:http://user-auth:8080}
+              predicates:
+                - Path=/api/auth/**,/api/users,/api/users/**
+
+            - id: item
+              uri: ${ITEM_URI:http://item:8080}
+              predicates:
+                - Path=/api/items,/api/items/**
+
+            - id: inventory
+              uri: ${INVENTORY_URI:http://inventory:8080}
+              predicates:
+                - Path=/api/warehouses,/api/warehouses/**,/api/tenancies,/api/tenancies/**,/api/stocks,/api/stocks/**,/api/stock-adjustments,/api/stock-adjustments/**,/api/stock-movements,/api/stock-movements/**,/api/stock-usages,/api/stock-usages/**,/api/inventory/dashboard
+
+            - id: procurement
+              uri: ${PROCUREMENT_URI:http://procurement:8080}
+              predicates:
+                - Path=/api/vendors,/api/vendors/**,/api/purchase-orders,/api/purchase-orders/**,/api/procurement/dashboard
+
+            - id: sales
+              uri: ${SALES_URI:http://sales:8080}
+              predicates:
+                - Path=/api/sales-orders,/api/sales-orders/**,/api/sales/dashboard
