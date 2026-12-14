@@ -1,3 +1,5 @@
+name: skuad-procurement-integration
+
 x-postgres: &postgres
   image: postgres:17-alpine
   healthcheck:
