@@ -1,0 +1,97 @@
+x-postgres: &postgres
+  image: postgres:17-alpine
+  healthcheck:
+    test: ["CMD-SHELL", "pg_isready -h 127.0.0.1 -U \"$${POSTGRES_USER}\" -d \"$${POSTGRES_DB}\""]
+    interval: 5s
+    timeout: 3s
+    retries: 12
+
+x-jwt: &jwt
+  AUTH_ISSUER_URI: http://user-auth:8080
+  AUTH_JWKS_URI: http://user-auth:8080/oauth2/jwks
+
+services:
+  procurement:
+    environment:
+      SPRING_PROFILES_ACTIVE: postgres,service-auth
+      AUTH_TOKEN_URI: http://user-auth:8080/internal/oauth2/token
+      PROCUREMENT_CLIENT_ID: procurement
+      PROCUREMENT_CLIENT_SECRET: ${PROCUREMENT_CLIENT_SECRET:?required}
+      ITEM_BASE_URL: http://item:8080
+      INVENTORY_BASE_URL: http://inventory:8080
+
+  user-auth-db:
+    <<: *postgres
+    environment:
+      POSTGRES_DB: skuad_user
+      POSTGRES_USER: user_auth
+      POSTGRES_PASSWORD: ${USER_AUTH_DB_PASSWORD:?required}
+    volumes:
+      - user-auth-data:/var/lib/postgresql/data
+
+  user-auth:
+    image: ${USER_AUTH_IMAGE:?required}
+    platform: linux/amd64
+    depends_on:
+      user-auth-db:
+        condition: service_healthy
+    environment:
+      DB_URL: jdbc:postgresql://user-auth-db:5432/skuad_user
+      DB_USERNAME: user_auth
+      DB_PASSWORD: ${USER_AUTH_DB_PASSWORD:?required}
+      SEED_USER_ENABLED: "true"
+      SEED_USER_PASSWORD: ${SEED_USER_PASSWORD:?required}
+      AUTH_ISSUER_URI: http://user-auth:8080
+      AUTH_PRIVATE_KEY: ${AUTH_PRIVATE_KEY:?required}
+      GATEWAY_CLIENT_SECRET: ${GATEWAY_CLIENT_SECRET:?required}
+      ITEM_CLIENT_SECRET: ${ITEM_CLIENT_SECRET:?required}
+      INVENTORY_CLIENT_SECRET: ${INVENTORY_CLIENT_SECRET:?required}
+      PROCUREMENT_CLIENT_SECRET: ${PROCUREMENT_CLIENT_SECRET:?required}
+      SALES_CLIENT_SECRET: ${SALES_CLIENT_SECRET:?required}
+
+  item-db:
+    <<: *postgres
+    environment:
+      POSTGRES_DB: skuad_item
+      POSTGRES_USER: item
+      POSTGRES_PASSWORD: ${ITEM_DB_PASSWORD:?required}
+    volumes:
+      - item-data:/var/lib/postgresql/data
+
+  item:
+    image: ${ITEM_IMAGE:?required}
+    platform: linux/amd64
+    depends_on:
+      item-db:
+        condition: service_healthy
+    environment:
+      <<: *jwt
+      DB_URL: jdbc:postgresql://item-db:5432/skuad_item
+      DB_USERNAME: item
+      DB_PASSWORD: ${ITEM_DB_PASSWORD:?required}
+
+  inventory-db:
+    <<: *postgres
+    environment:
+      POSTGRES_DB: skuad_inventory
+      POSTGRES_USER: inventory
+      POSTGRES_PASSWORD: ${INVENTORY_DB_PASSWORD:?required}
+    volumes:
+      - inventory-data:/var/lib/postgresql/data
+
+  inventory:
+    image: ${INVENTORY_IMAGE:?required}
+    platform: linux/amd64
+    depends_on:
+      inventory-db:
+        condition: service_healthy
+    environment:
+      <<: *jwt
+      DB_URL: jdbc:postgresql://inventory-db:5432/skuad_inventory
+      DB_USERNAME: inventory
+      DB_PASSWORD: ${INVENTORY_DB_PASSWORD:?required}
+
+volumes:
+  user-auth-data:
+  item-data:
+  inventory-data:
