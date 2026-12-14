@@ -39,3 +39,18 @@ spring:
               uri: ${SALES_URI:http://sales:8080}
               predicates:
                 - Path=/api/sales-orders,/api/sales-orders/**,/api/sales/dashboard
+
+# Gateway 전체 상태만 공개 (상세 정보 숨김)
+management:
+  # 엔드포인트 공통 설정
+  endpoints:
+    web:
+      exposure:
+        include: health
+  # 엔드포인트 개별 설정
+  endpoint:
+    health:
+      show-details: never
+      show-components: never
+      probes:
+        enabled: true
