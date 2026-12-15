@@ -1,5 +1,6 @@
 package com.skuad.gateway.global.config;
 
+import com.skuad.gateway.global.security.SecurityExceptionHandler;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.cloud.gateway.route.RouteLocator;
 import org.springframework.context.annotation.Bean;
@@ -7,10 +8,20 @@ import org.springframework.context.annotation.Configuration;
 import org.springframework.http.HttpHeaders;
 import org.springframework.http.HttpMethod;
 import org.springframework.http.HttpStatus;
+import org.springframework.security.authorization.AuthorizationDecision;
+import org.springframework.security.authorization.AuthorizationResult;
+import org.springframework.security.config.Customizer;
 import org.springframework.security.config.annotation.web.reactive.EnableWebFluxSecurity;
 import org.springframework.security.config.web.server.SecurityWebFiltersOrder;
 import org.springframework.security.config.web.server.ServerHttpSecurity;
+import org.springframework.security.oauth2.server.resource.authentication.JwtAuthenticationToken;
+import org.springframework.security.oauth2.server.resource.web.server.authentication.ServerBearerTokenAuthenticationConverter;
 import org.springframework.security.web.server.SecurityWebFilterChain;
+import org.springframework.security.web.server.context.NoOpServerSecurityContextRepository;
+import org.springframework.security.web.server.util.matcher.NegatedServerWebExchangeMatcher;
+import org.springframework.security.web.server.util.matcher.OrServerWebExchangeMatcher;
+import org.springframework.security.web.server.util.matcher.ServerWebExchangeMatcher;
+import org.springframework.security.web.server.util.matcher.ServerWebExchangeMatchers;
 import org.springframework.web.cors.CorsConfiguration;
 import org.springframework.web.cors.reactive.CorsUtils;
 import org.springframework.web.cors.reactive.CorsWebFilter;
@@ -25,17 +36,18 @@ import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 
-// Gateway 보안 설정 (등록 경로의 CORS, CSRF 비활성화, 요청 허용)
+// Gateway 보안 설정 (CORS, Access 토큰 인증과 계정 상태별 접근 제한)
 @Configuration
 @EnableWebFluxSecurity // Spring WebFlux 기반 보안 설정 활성화
 public class SecurityConfig {
 
-    // 등록 경로의 CORS 설정, CSRF 보호 비활성화와 요청 허용
+    // 라우트 조건에 따른 CORS와 사용자 인증, 공개 API 및 PENDING 접근 예외 적용
     @Bean
     public SecurityWebFilterChain securityWebFilterChain(
             ServerHttpSecurity http,
             RouteLocator routeLocator,
-            @Value("${app.cors.allowed-origins:}") List<String> allowedOrigins // application.yaml에서 주입
+            SecurityExceptionHandler exceptionHandler,
+            @Value("${app.cors.allowed-origins:}") List<String> allowedOrigins
     ) {
         // 빈 항목(공백이나 쉼표만 입력한 값)은 제거
         List<String> origins = allowedOrigins.stream()
@@ -47,29 +59,72 @@ public class SecurityConfig {
             throw new IllegalStateException("CORS_ALLOWED_ORIGINS에는 와일드카드를 사용할 수 없습니다.");
         }
 
-        // 기본 CORS 필터(Spring Security) 비활성화
+        // 공개 API와 미등록 경로는 Bearer 토큰 추출 생략 및 인가 단계에서 허용
+        ServerWebExchangeMatcher registeredRoutes = registeredRoutes(routeLocator);
+        ServerWebExchangeMatcher requestsWithoutAuthentication = new OrServerWebExchangeMatcher(
+                ServerWebExchangeMatchers.pathMatchers(
+                        HttpMethod.POST,
+                        "/api/auth/app/login",
+                        "/api/auth/app/refresh",
+                        "/api/auth/web/login",
+                        "/api/auth/web/refresh"
+                ),
+                new NegatedServerWebExchangeMatcher(registeredRoutes)
+        );
+
+        // 기본 CORS 필터 비활성화, Origin 설정이 있을 때만 라우트 검사와 함께 적용
         http.cors(cors -> cors.disable());
-        // 허용 Origin이 설정된 경우에만 CORS 필터 등록
         if (!origins.isEmpty()) {
-            // 등록된 라우트에만 CORS 정책을 적용하는 사용자 정의 필터 등록
             http.addFilterAt(
-                    corsFilter(routeLocator, origins),
+                    corsFilter(registeredRoutes, origins),
                     SecurityWebFiltersOrder.CORS
             );
         }
 
+        ServerBearerTokenAuthenticationConverter bearerConverter = new ServerBearerTokenAuthenticationConverter();
         http
-                // CSRF 보호 비활성화: Access 토큰은 CSRF 대상 X, Refresh 쿠키(웹)는 SameSite=Strict와 X-Client 헤더 검증으로 방어
+                // 웹 Refresh 쿠키의 CSRF 방어는 User/Auth의 SameSite=Strict와 X-Client 헤더 검증으로 처리
                 .csrf(csrf -> csrf.disable())
-                // 사용자 인증 검사 없이 요청 허용
-                .authorizeExchange(exchange -> exchange.anyExchange().permitAll());
+
+                // HTTP 세션에 인증 정보 저장 안 함
+                .securityContextRepository(NoOpServerSecurityContextRepository.getInstance())
+
+                // 인증 전 요청 캐시 비활성화
+                .requestCache(cache -> cache.disable())
+
+                .authorizeExchange(exchange -> exchange
+                        .matchers(requestsWithoutAuthentication).permitAll()
+                        .pathMatchers(HttpMethod.POST, "/api/auth/app/logout", "/api/auth/web/logout")
+                        .authenticated()
+                        .pathMatchers(HttpMethod.PATCH, "/api/auth/app/password", "/api/auth/web/password")
+                        .authenticated()
+                        .anyExchange().access((authentication, context) -> authentication
+                                .ofType(JwtAuthenticationToken.class)
+                                .<AuthorizationResult>map(token -> new AuthorizationDecision(
+                                        "ACTIVE".equals(token.getToken().getClaimAsString("status"))
+                                ))
+                                .defaultIfEmpty(new AuthorizationDecision(false))))
+
+                // 토큰이 없는 요청과 PENDING 접근 제한에 공통 오류 응답 적용
+                .exceptionHandling(errors -> errors
+                        .authenticationEntryPoint(exceptionHandler)
+                        .accessDeniedHandler(exceptionHandler))
+
+                // 공개 API와 미등록 경로에서는 Bearer 토큰 추출 생략
+                .oauth2ResourceServer(resourceServer -> resourceServer
+                        .bearerTokenConverter(exchange -> requestsWithoutAuthentication.matches(exchange)
+                                .flatMap(match -> match.isMatch()
+                                        ? Mono.empty()
+                                        : bearerConverter.convert(exchange)))
+                        .authenticationEntryPoint(exceptionHandler)
+                        .jwt(Customizer.withDefaults()));
 
         return http.build();
     }
 
     // === 사용자 정의 WebFilter: CORS 적용 대상 결정 ===
     // 등록 경로에 Spring CORS 필터 적용, 미등록 경로의 사전 요청은 404 반환
-    private WebFilter corsFilter(RouteLocator routeLocator, List<String> origins) {
+    private WebFilter corsFilter(ServerWebExchangeMatcher registeredRoutes, List<String> origins) {
         // 허용 Origin과 CORS 정책을 적용한 Spring CORS 필터 생성
         CorsWebFilter cors = new CorsWebFilter(corsConfigurationSource(origins));
 
@@ -80,10 +135,10 @@ public class SecurityConfig {
             }
 
             // 현재 요청과 일치하는 라우트가 등록되어 있는지 검사
-            return matchesRoute(routeLocator, exchange)
-                    .flatMap(matches -> {
+            return registeredRoutes.matches(exchange)
+                    .flatMap(match -> {
                         // 일치하는 라우트가 있으면 Spring CORS 필터로 요청 전달
-                        if (matches) {
+                        if (match.isMatch()) {
                             return cors.filter(exchange, chain);
                         }
 
@@ -98,7 +153,34 @@ public class SecurityConfig {
         };
     }
 
-    // === 라우트 조건 검사: CORS 적용 대상 확인 ===
+    // 같은 요청의 CORS, 토큰 추출과 인가에서 라우트 판정 재사용
+    private ServerWebExchangeMatcher registeredRoutes(RouteLocator routeLocator) {
+        // 요청 속성에서 라우트 판정을 조회할 키
+        String attribute = SecurityConfig.class.getName() + ".routeMatch";
+        return exchange -> {
+            // 앞선 필터에서 저장한 라우트 판정 조회
+            Mono<ServerWebExchangeMatcher.MatchResult> result = exchange.getAttribute(attribute);
+
+            // 이 요청에서 처음 판정하는 경우에만 라우트 조건 검사
+            if (result == null) {
+                result = matchesRoute(routeLocator, exchange)
+                        // 라우트 조건 검사 결과를 Spring Security의 MatchResult로 변환
+                        .flatMap(matches -> matches
+                                ? ServerWebExchangeMatcher.MatchResult.match()
+                                : ServerWebExchangeMatcher.MatchResult.notMatch())
+                        // 같은 요청에서 다시 구독해도 라우트 조건을 재검사하지 않도록 결과 보관
+                        .cache();
+
+                // 다음 필터에서도 같은 판정을 조회할 수 있도록 요청 속성에 저장
+                exchange.getAttributes().put(attribute, result);
+            }
+
+            // 현재 요청의 라우트 판정 반환
+            return result;
+        };
+    }
+
+    // === 라우트 조건 검사: 현재 요청과 일치하는 라우트 확인 ===
     // 현재 요청과 일치하는 라우트가 하나라도 있으면 true 반환
     private Mono<Boolean> matchesRoute(RouteLocator routeLocator, ServerWebExchange exchange) {
         // 라우트 조건 검사로 인한 원본 요청 속성 변경을 방지하기 위해 Map 복사

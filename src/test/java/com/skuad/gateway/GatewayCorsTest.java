@@ -1,6 +1,8 @@
 package com.skuad.gateway;
 
 import com.skuad.gateway.global.config.SecurityConfig;
+import com.skuad.gateway.global.security.SecurityExceptionHandler;
+import com.skuad.gateway.support.TestJwtServer;
 import org.junit.jupiter.api.AfterAll;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.DisplayName;
@@ -24,6 +26,7 @@ import java.util.Queue;
 import java.util.concurrent.ConcurrentLinkedQueue;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.mockito.Mockito.mock;
 
 // 등록 경로의 CORS 허용과 외부 미공개 경로 차단 검증
 @SpringBootTest(
@@ -35,8 +38,11 @@ class GatewayCorsTest {
     // 허용된 로컬 웹 Origin
     private static final String WEB_ORIGIN = "http://localhost:5173";
 
-    // 등록된 웹 로그인 경로
-    private static final String LOGIN_PATH = "/api/auth/web/login";
+    // 사용자 인증이 필요한 웹 로그아웃 경로
+    private static final String LOGOUT_PATH = "/api/auth/web/logout";
+
+    // 테스트 JWKS 서버: Access 토큰 서명과 공개키 응답
+    private static final TestJwtServer JWT = new TestJwtServer();
 
     // 대상 서비스가 받은 요청의 HTTP 메서드 기록
     private static final Queue<String> RECEIVED = new ConcurrentLinkedQueue<>();
@@ -59,15 +65,17 @@ class GatewayCorsTest {
     // Gateway 호출 클라이언트
     private WebTestClient client;
 
-    // User/Auth 라우트의 대상 주소를 테스트용 HTTP 서버로 지정
+    // 테스트 발급자, JWKS 조회 주소와 User/Auth 라우트의 대상 주소 등록
     @DynamicPropertySource
     static void serviceUris(DynamicPropertyRegistry registry) {
+        JWT.registerProperties(registry);
         registry.add("USER_AUTH_URI", () -> "http://localhost:" + USER_AUTH.port());
     }
 
     @AfterAll
     static void stopService() {
         USER_AUTH.disposeNow();
+        JWT.close();
     }
 
     @BeforeEach
@@ -81,7 +89,7 @@ class GatewayCorsTest {
     @ValueSource(strings = {WEB_ORIGIN, "https://web.example.test"})
     @DisplayName("허용 Origin의 사전 요청 처리와 대상 서비스 미전달")
     void 허용_Origin의_사전_요청_처리와_대상_서비스_미전달(String origin) {
-        client.options().uri(LOGIN_PATH)
+        client.options().uri(LOGOUT_PATH)
                 .header(HttpHeaders.ORIGIN, origin)
                 .header(HttpHeaders.ACCESS_CONTROL_REQUEST_METHOD, "POST")
                 .header(HttpHeaders.ACCESS_CONTROL_REQUEST_HEADERS, "Authorization, Content-Type, Accept, X-Client")
@@ -104,7 +112,8 @@ class GatewayCorsTest {
     @Test
     @DisplayName("실제 요청의 CORS 응답과 인증 헤더 노출")
     void 실제_요청의_CORS_응답과_인증_헤더_노출() {
-        client.post().uri(LOGIN_PATH)
+        client.post().uri(LOGOUT_PATH)
+                .headers(headers -> headers.setBearerAuth(JWT.token()))
                 .header(HttpHeaders.ORIGIN, WEB_ORIGIN)
                 .header("X-Client", "web")
                 .exchange()
@@ -127,7 +136,7 @@ class GatewayCorsTest {
     })
     @DisplayName("미허용 Origin, 메서드와 헤더의 사전 요청 거부")
     void 미허용_Origin_메서드와_헤더의_사전_요청_거부(String origin, String method, String header) {
-        client.options().uri(LOGIN_PATH)
+        client.options().uri(LOGOUT_PATH)
                 .header(HttpHeaders.ORIGIN, origin)
                 .header(HttpHeaders.ACCESS_CONTROL_REQUEST_METHOD, method)
                 .header(HttpHeaders.ACCESS_CONTROL_REQUEST_HEADERS, header)
@@ -173,6 +182,7 @@ class GatewayCorsTest {
         new ReactiveWebApplicationContextRunner()
                 .withUserConfiguration(SecurityConfig.class)
                 .withBean(RouteLocator.class, () -> Flux::empty)
+                .withBean(SecurityExceptionHandler.class, () -> mock(SecurityExceptionHandler.class))
                 .withPropertyValues("app.cors.allowed-origins=" + WEB_ORIGIN + ", *")
                 .run(context -> assertThat(context).hasFailed()
                         .getFailure()

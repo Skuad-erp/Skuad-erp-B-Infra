@@ -37,6 +37,7 @@ docker login ghcr.io --username YOUR_GITHUB_USERNAME
 | `SEED_USER_ENABLED` | 초기 사용자 계정 자동 생성 여부, 기본 `true` |
 | `SEED_USER_PASSWORD` | 신규 초기 계정의 공통 비밀번호, 조건은 `.env.example` 참고 |
 | `AUTH_ISSUER_URI` | 토큰 발급자, 로컬 Compose는 `http://user-auth:8080` |
+| `AUTH_JWKS_URI` | Gateway의 공개키 조회 주소, 로컬 Compose는 `http://user-auth:8080/oauth2/jwks` |
 | `AUTH_PRIVATE_KEY` | User/Auth의 RSA 서명용 개인키, 준비 방법은 [User/Auth README](https://github.com/Skuad-erp/Skuad-erp-B-User-auth#실행-준비) 참고 |
 | `*_CLIENT_SECRET` | 백엔드 서비스 토큰 발급용 client 비밀값 5개, 모두 필수. 서비스마다 `openssl rand -hex 32`로 생성 |
 
@@ -129,11 +130,13 @@ docker compose --env-file .env --env-file .env.images.attempt logs --tail 100
 
 ## Gateway 단독 실행
 
+- `ISSUER_URI`는 User/Auth의 발급자 설정값, `JWKS_URI`는 Gateway 컨테이너에서 접근할 수 있는 공개키 조회 주소로 교체
+
 ### 로컬 이미지 빌드와 실행
 
 ```shell
 docker build -t skuad-gateway:local .
-docker run --rm -p 127.0.0.1:18080:8080 skuad-gateway:local
+docker run --rm -p 127.0.0.1:18080:8080 -e AUTH_ISSUER_URI=ISSUER_URI -e AUTH_JWKS_URI=JWKS_URI skuad-gateway:local
 ```
 
 ### GHCR 이미지 실행
@@ -141,7 +144,7 @@ docker run --rm -p 127.0.0.1:18080:8080 skuad-gateway:local
 - `MAIN_COMMIT_SHA`: **main의 GHCR 발행 작업이 성공한 40자리 커밋 SHA**로 교체
 
 ```shell
-docker run --rm -p 127.0.0.1:18080:8080 ghcr.io/skuad-erp/gateway:MAIN_COMMIT_SHA
+docker run --rm -p 127.0.0.1:18080:8080 -e AUTH_ISSUER_URI=ISSUER_URI -e AUTH_JWKS_URI=JWKS_URI ghcr.io/skuad-erp/gateway:MAIN_COMMIT_SHA
 ```
 
 - 실행 전 같은 호스트 포트의 Compose Gateway 또는 단독 컨테이너 종료 필요

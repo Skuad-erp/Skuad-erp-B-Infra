@@ -39,6 +39,14 @@ public class GatewayExceptionHandler implements WebExceptionHandler {
             return Mono.error(failure);
         }
 
+        // JWKS 요청 실패, 응답 읽기 시간 초과, 서버 5xx 중 하나로 판정된 경우 공통 503 반환
+        if (failure instanceof JwksUnavailableException) {
+            return responseWriter.write(
+                    exchange.getResponse(),
+                    ErrorCode.GATEWAY_SERVICE_UNAVAILABLE
+            );
+        }
+
         // HTTP 상태 코드가 지정된 예외인지 확인
         if (failure instanceof ResponseStatusException exception) {
             // HTTP 상태 코드가 404인지 확인 (미등록 경로 또는 외부 미공개 경로 등)

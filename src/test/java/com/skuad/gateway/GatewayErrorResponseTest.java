@@ -1,5 +1,6 @@
 package com.skuad.gateway;
 
+import com.skuad.gateway.support.TestJwtServer;
 import org.junit.jupiter.api.AfterAll;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.DisplayName;
@@ -37,6 +38,9 @@ class GatewayErrorResponseTest {
     // 테스트 대상 서비스: 지연 응답과 정상 수신한 503 및 504 재현
     private static final DisposableServer UPSTREAM = startUpstream();
 
+    // 테스트 JWKS 서버: Access 토큰 서명과 공개키 응답
+    private static final TestJwtServer JWT = new TestJwtServer();
+
     // Gateway 실행 포트 (RANDOM_PORT)
     @LocalServerPort
     private int port;
@@ -44,9 +48,10 @@ class GatewayErrorResponseTest {
     // Gateway 요청과 오류 응답 검증에 사용할 클라이언트
     private WebTestClient client;
 
-    // Item 라우트는 테스트 서버, Sales 라우트는 연결을 거부하는 주소로 연결
+    // 테스트 JWT 설정과 대상 주소 등록 (Item 테스트 서버, Sales 연결 거부 주소)
     @DynamicPropertySource
     static void serviceUris(DynamicPropertyRegistry registry) {
+        JWT.registerProperties(registry);
         registry.add("ITEM_URI", () -> "http://127.0.0.1:" + UPSTREAM.port());
         String closedUri = closedServiceUri();
         registry.add("SALES_URI", () -> closedUri);
@@ -55,6 +60,7 @@ class GatewayErrorResponseTest {
     @AfterAll
     static void stopUpstream() {
         UPSTREAM.disposeNow();
+        JWT.close();
     }
 
     @BeforeEach
@@ -114,6 +120,7 @@ class GatewayErrorResponseTest {
     @DisplayName("대상 서비스가 보낸 503과 504 응답을 그대로 전달")
     void 대상_서비스가_보낸_503과_504_응답을_그대로_전달(int upstreamStatus) {
         client.get().uri("/api/items/" + upstreamStatus)
+                .headers(headers -> headers.setBearerAuth(JWT.token()))
                 .exchange()
                 .expectStatus().isEqualTo(upstreamStatus)
                 .expectHeader().valueEquals("X-Test-Upstream", "item")
@@ -129,7 +136,11 @@ class GatewayErrorResponseTest {
 
     // 오류 코드와 안내 문구 및 공통 null 필드 확인
     private void expectError(String path, int status, String code, String message) {
-        client.get().uri(path)
+        WebTestClient.RequestHeadersSpec<?> request = client.get().uri(path);
+        if (status == 503) {
+            request.headers(headers -> headers.setBearerAuth(JWT.token()));
+        }
+        request
                 .exchange()
                 .expectStatus().isEqualTo(status)
                 .expectHeader().contentType(MediaType.APPLICATION_JSON)
