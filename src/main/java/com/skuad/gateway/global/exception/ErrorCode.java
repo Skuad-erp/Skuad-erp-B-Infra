@@ -15,6 +15,9 @@ public enum ErrorCode {
     // 비밀번호 변경이 필요한 사용자의 업무 요청
     AUTH_PASSWORD_CHANGE_REQUIRED(HttpStatus.FORBIDDEN, "비밀번호를 변경한 후 이용해 주세요."),
 
+    // 서비스 토큰 발급 또는 로그인 세션 확인 장애로 세션 유효 여부 판정 불가
+    AUTH_SESSION_SERVICE_UNAVAILABLE(HttpStatus.SERVICE_UNAVAILABLE, "로그인 상태를 확인할 수 없습니다. 잠시 후 다시 시도해 주세요."),
+
     // 등록된 라우트 또는 공개 주소 없음
     ENDPOINT_NOT_FOUND(HttpStatus.NOT_FOUND, "요청한 주소를 찾을 수 없습니다."),
 

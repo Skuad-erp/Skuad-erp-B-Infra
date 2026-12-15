@@ -8,11 +8,21 @@ services:
     ports:
       - "127.0.0.1:${GATEWAY_PORT:-18080}:8080"
 
-    # Gateway의 CORS와 Access 토큰 검증 설정
+    # Gateway 실행 설정
     environment:
+      # 웹 CORS 허용 Origin
       CORS_ALLOWED_ORIGINS: "${CORS_ALLOWED_ORIGINS:-}"
+
+      # 사용자 Access 토큰 검증에 사용할 발급자와 공개키 조회 주소
       AUTH_ISSUER_URI: ${AUTH_ISSUER_URI:?AUTH_ISSUER_URI 설정 필요}
       AUTH_JWKS_URI: ${AUTH_JWKS_URI:?AUTH_JWKS_URI 설정 필요}
+
+      # 로그인 세션 확인에 사용할 백엔드 서비스 토큰 발급 주소
+      AUTH_TOKEN_URI: ${AUTH_TOKEN_URI:?AUTH_TOKEN_URI 설정 필요}
+
+      # User/Auth에 서비스 토큰을 요청할 때 사용할 client ID와 비밀값
+      GATEWAY_CLIENT_ID: gateway
+      GATEWAY_CLIENT_SECRET: ${GATEWAY_CLIENT_SECRET:?GATEWAY_CLIENT_SECRET 설정 필요}
 
     # 서비스 실행 의존성 (초기 기동 순서) 정의
     depends_on:
@@ -35,16 +45,22 @@ services:
     # 실행할 GHCR 이미지 및 버전 지정
     image: ghcr.io/skuad-erp/user-auth:${USER_AUTH_VERSION:?USER_AUTH_VERSION_설정_필요}
 
-    # 컨테이너 내부에 전달할 환경변수 정의 (Compose 전용 DB에 연결)
+    # User/Auth 실행 설정
     environment:
+      # User/Auth DB 연결
       DB_URL: jdbc:postgresql://user-auth-db:5432/${USER_AUTH_DB_NAME:?USER_AUTH_DB_NAME 설정 필요}
       DB_USERNAME: ${USER_AUTH_DB_USERNAME:?USER_AUTH_DB_USERNAME 설정 필요}
       DB_PASSWORD: ${USER_AUTH_DB_PASSWORD:?USER_AUTH_DB_PASSWORD 설정 필요}
+
+      # 시드 사용자 계정 생성 여부와 공통 비밀번호
       SEED_USER_ENABLED: ${SEED_USER_ENABLED:-true}
       SEED_USER_PASSWORD: ${SEED_USER_PASSWORD:-}
+
+      # JWT 발급자와 서명용 RSA 개인키
       AUTH_ISSUER_URI: ${AUTH_ISSUER_URI:?AUTH_ISSUER_URI 설정 필요}
       AUTH_PRIVATE_KEY: ${AUTH_PRIVATE_KEY:?AUTH_PRIVATE_KEY 설정 필요}
-      # 백엔드 서비스 토큰 발급용 client 비밀값 (각 호출 서비스와 같은 값)
+
+      # 서비스 토큰을 요청한 호출 서비스를 인증하는 데 사용할 비밀값
       GATEWAY_CLIENT_SECRET: ${GATEWAY_CLIENT_SECRET:?GATEWAY_CLIENT_SECRET 설정 필요}
       ITEM_CLIENT_SECRET: ${ITEM_CLIENT_SECRET:?ITEM_CLIENT_SECRET 설정 필요}
       INVENTORY_CLIENT_SECRET: ${INVENTORY_CLIENT_SECRET:?INVENTORY_CLIENT_SECRET 설정 필요}

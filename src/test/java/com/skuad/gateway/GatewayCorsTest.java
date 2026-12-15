@@ -2,7 +2,8 @@ package com.skuad.gateway;
 
 import com.skuad.gateway.global.config.SecurityConfig;
 import com.skuad.gateway.global.security.SecurityExceptionHandler;
-import com.skuad.gateway.support.TestJwtServer;
+import com.skuad.gateway.global.security.SessionVerificationClient;
+import com.skuad.gateway.support.TestAuthServer;
 import org.junit.jupiter.api.AfterAll;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.DisplayName;
@@ -41,8 +42,8 @@ class GatewayCorsTest {
     // 사용자 인증이 필요한 웹 로그아웃 경로
     private static final String LOGOUT_PATH = "/api/auth/web/logout";
 
-    // 테스트 JWKS 서버: Access 토큰 서명과 공개키 응답
-    private static final TestJwtServer JWT = new TestJwtServer();
+    // 테스트 User/Auth 인증 서버: Access 토큰 서명, 공개키, 서비스 토큰 발급과 로그인 세션 확인 응답
+    private static final TestAuthServer AUTH = new TestAuthServer();
 
     // 대상 서비스가 받은 요청의 HTTP 메서드 기록
     private static final Queue<String> RECEIVED = new ConcurrentLinkedQueue<>();
@@ -65,26 +66,27 @@ class GatewayCorsTest {
     // Gateway 호출 클라이언트
     private WebTestClient client;
 
-    // 테스트 발급자, JWKS 조회 주소와 User/Auth 라우트의 대상 주소 등록
+    // 테스트 인증 서버 주소와 User/Auth 라우트의 대상 주소 등록
     @DynamicPropertySource
     static void serviceUris(DynamicPropertyRegistry registry) {
-        JWT.registerProperties(registry);
+        AUTH.registerProperties(registry);
         registry.add("USER_AUTH_URI", () -> "http://localhost:" + USER_AUTH.port());
     }
 
     @AfterAll
     static void stopService() {
         USER_AUTH.disposeNow();
-        JWT.close();
+        AUTH.close();
     }
 
     @BeforeEach
     void setUp() {
         client = WebTestClient.bindToServer().baseUrl("http://localhost:" + port).build();
         RECEIVED.clear();
+        AUTH.reset();
     }
 
-    // 쉼표로 구분한 허용 Origin의 사전 요청 처리와 대상 서비스 미전달 검증
+    // 쉼표로 구분한 허용 Origin의 사전 요청 처리와 대상 서비스 및 로그인 세션 확인 미호출 검증
     @ParameterizedTest
     @ValueSource(strings = {WEB_ORIGIN, "https://web.example.test"})
     @DisplayName("허용 Origin의 사전 요청 처리와 대상 서비스 미전달")
@@ -106,6 +108,7 @@ class GatewayCorsTest {
                         assertThat(headers).contains("Authorization", "Content-Type", "Accept", "X-Client"));
 
         assertThat(RECEIVED).isEmpty();
+        assertThat(AUTH.sessionRequests()).isEmpty();
     }
 
     // 대상 서비스의 401과 인증 헤더 전달, 브라우저의 인증 헤더 접근 허용 검증
@@ -113,7 +116,7 @@ class GatewayCorsTest {
     @DisplayName("실제 요청의 CORS 응답과 인증 헤더 노출")
     void 실제_요청의_CORS_응답과_인증_헤더_노출() {
         client.post().uri(LOGOUT_PATH)
-                .headers(headers -> headers.setBearerAuth(JWT.token()))
+                .headers(headers -> headers.setBearerAuth(AUTH.token()))
                 .header(HttpHeaders.ORIGIN, WEB_ORIGIN)
                 .header("X-Client", "web")
                 .exchange()
@@ -183,6 +186,7 @@ class GatewayCorsTest {
                 .withUserConfiguration(SecurityConfig.class)
                 .withBean(RouteLocator.class, () -> Flux::empty)
                 .withBean(SecurityExceptionHandler.class, () -> mock(SecurityExceptionHandler.class))
+                .withBean(SessionVerificationClient.class, () -> mock(SessionVerificationClient.class))
                 .withPropertyValues("app.cors.allowed-origins=" + WEB_ORIGIN + ", *")
                 .run(context -> assertThat(context).hasFailed()
                         .getFailure()

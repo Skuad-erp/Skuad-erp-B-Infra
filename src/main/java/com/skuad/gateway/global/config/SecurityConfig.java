@@ -1,6 +1,8 @@
 package com.skuad.gateway.global.config;
 
 import com.skuad.gateway.global.security.SecurityExceptionHandler;
+import com.skuad.gateway.global.security.SessionVerificationClient;
+import com.skuad.gateway.global.security.SessionVerificationFilter;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.cloud.gateway.route.RouteLocator;
 import org.springframework.context.annotation.Bean;
@@ -36,17 +38,18 @@ import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 
-// Gateway 보안 설정 (CORS, Access 토큰 인증과 계정 상태별 접근 제한)
+// Gateway 보안 설정 (CORS, Access 토큰 인증, 계정 상태별 접근 제한과 로그인 세션 확인)
 @Configuration
 @EnableWebFluxSecurity // Spring WebFlux 기반 보안 설정 활성화
 public class SecurityConfig {
 
-    // 라우트 조건에 따른 CORS와 사용자 인증, 공개 API 및 PENDING 접근 예외 적용
+    // 라우트 조건에 따른 CORS와 사용자 인증, 공개 API 및 PENDING 접근 예외, 보호 요청의 로그인 세션 확인 적용
     @Bean
     public SecurityWebFilterChain securityWebFilterChain(
             ServerHttpSecurity http,
             RouteLocator routeLocator,
             SecurityExceptionHandler exceptionHandler,
+            SessionVerificationClient sessionVerificationClient,
             @Value("${app.cors.allowed-origins:}") List<String> allowedOrigins
     ) {
         // 빈 항목(공백이나 쉼표만 입력한 값)은 제거
@@ -118,6 +121,12 @@ public class SecurityConfig {
                                         : bearerConverter.convert(exchange)))
                         .authenticationEntryPoint(exceptionHandler)
                         .jwt(Customizer.withDefaults()));
+
+        // 인가 다음 단계에서 로그인 세션 확인 (CORS 사전 요청, 인증과 인가에서 거부된 요청은 이 단계까지 오지 않음)
+        http.addFilterAfter(
+                new SessionVerificationFilter(sessionVerificationClient, exceptionHandler),
+                SecurityWebFiltersOrder.AUTHORIZATION
+        );
 
         return http.build();
     }

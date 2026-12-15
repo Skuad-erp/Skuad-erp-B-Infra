@@ -1,6 +1,6 @@
 package com.skuad.gateway;
 
-import com.skuad.gateway.support.TestJwtServer;
+import com.skuad.gateway.support.TestAuthServer;
 import org.junit.jupiter.api.AfterAll;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.DisplayName;
@@ -32,11 +32,11 @@ import java.util.stream.Stream;
 )
 class GatewayAuthenticationTest {
 
-    // ACTIVE 계정에 허용되는 보호 API 경로
+    // ACTIVE 계정에 허용되는 보호 경로
     private static final String PROTECTED_PATH = "/api/users";
 
-    // 테스트 JWKS 서버: Access 토큰 서명과 공개키 응답
-    private static final TestJwtServer JWT = new TestJwtServer();
+    // 테스트 User/Auth 인증 서버: Access 토큰 서명, 공개키, 서비스 토큰 발급과 로그인 세션 확인 응답
+    private static final TestAuthServer AUTH = new TestAuthServer();
 
     // 대상 서비스: 요청을 전달받은 경우만 204 응답
     private static final DisposableServer UPSTREAM = HttpServer.create()
@@ -52,17 +52,17 @@ class GatewayAuthenticationTest {
     // Gateway 호출 클라이언트
     private WebTestClient client;
 
-    // 테스트용 발급자, 공개키 조회 주소와 User/Auth 라우트 등록
+    // 테스트 인증 서버 주소와 User/Auth 라우트의 대상 주소 등록
     @DynamicPropertySource
     static void serviceUris(DynamicPropertyRegistry registry) {
-        JWT.registerProperties(registry);
+        AUTH.registerProperties(registry);
         registry.add("USER_AUTH_URI", () -> "http://127.0.0.1:" + UPSTREAM.port());
     }
 
     @AfterAll
     static void stopServices() {
         UPSTREAM.disposeNow();
-        JWT.close();
+        AUTH.close();
     }
 
     @BeforeEach
@@ -74,7 +74,7 @@ class GatewayAuthenticationTest {
     @Test
     @DisplayName("정상 인증 이후에도 요청마다 Access 토큰 검사")
     void 정상_인증_이후에도_요청마다_Access_토큰_검사() {
-        requestProtected(JWT.token())
+        requestProtected(AUTH.token())
                 .expectStatus().isNoContent()
                 .expectHeader().doesNotExist(HttpHeaders.SET_COOKIE);
 
@@ -92,18 +92,18 @@ class GatewayAuthenticationTest {
     @DisplayName("무효한 Access 토큰의 공통 401 응답")
     void 무효한_Access_토큰의_공통_401_응답(String reason) {
         String token = switch (reason) {
-            case "서명" -> JWT.tokenWithWrongSignature();
-            case "만료" -> JWT.token(
+            case "서명" -> AUTH.tokenWithWrongSignature();
+            case "만료" -> AUTH.token(
                     claims -> claims
                             .issueTime(Date.from(Instant.now().minusSeconds(3_600)))
                             .expirationTime(Date.from(Instant.now().minusSeconds(120))),
-                    TestJwtServer.KEY_ID
+                    TestAuthServer.KEY_ID
             );
-            case "발급자" -> JWT.token(claims -> claims.issuer("http://other-issuer:8080"), TestJwtServer.KEY_ID);
-            case "client_id" -> JWT.token(claims -> claims.claim("client_id", "gateway"), TestJwtServer.KEY_ID);
-            case "iat 누락" -> JWT.tokenWithout("iat");
-            case "sub 자료형" -> JWT.token(claims -> claims.claim("sub", 123), TestJwtServer.KEY_ID);
-            case "미등록 키" -> JWT.token(claims -> {}, "unknown-key");
+            case "발급자" -> AUTH.token(claims -> claims.issuer("http://other-issuer:8080"), TestAuthServer.KEY_ID);
+            case "client_id" -> AUTH.token(claims -> claims.claim("client_id", "gateway"), TestAuthServer.KEY_ID);
+            case "iat 누락" -> AUTH.tokenWithout("iat");
+            case "sub 자료형" -> AUTH.token(claims -> claims.claim("sub", 123), TestAuthServer.KEY_ID);
+            case "미등록 키" -> AUTH.token(claims -> {}, "unknown-key");
             default -> throw new IllegalArgumentException(reason);
         };
         expectInvalidToken(token);
@@ -129,8 +129,8 @@ class GatewayAuthenticationTest {
     @DisplayName("세션 ID 자료형과 양의 int64 범위 검증")
     void 세션_ID_자료형과_양의_int64_범위_검증(String scenario, Object sid, boolean valid) {
         String token = "누락".equals(scenario)
-                ? JWT.tokenWithout("sid")
-                : JWT.token(claims -> claims.claim("sid", sid), TestJwtServer.KEY_ID);
+                ? AUTH.tokenWithout("sid")
+                : AUTH.token(claims -> claims.claim("sid", sid), TestAuthServer.KEY_ID);
 
         if (valid) {
             requestProtected(token).expectStatus().isNoContent();
@@ -149,7 +149,7 @@ class GatewayAuthenticationTest {
     })
     @DisplayName("PENDING 계정의 허용 경로 전달")
     void PENDING_계정의_허용_경로_전달(HttpMethod method, String path) {
-        String token = JWT.token(claims -> claims.claim("status", "PENDING"), TestJwtServer.KEY_ID);
+        String token = AUTH.token(claims -> claims.claim("status", "PENDING"), TestAuthServer.KEY_ID);
         client.method(method).uri(path)
                 .headers(headers -> headers.setBearerAuth(token))
                 .exchange()
@@ -160,7 +160,7 @@ class GatewayAuthenticationTest {
     @Test
     @DisplayName("PENDING 계정의 보호 API 접근 제한")
     void PENDING_계정의_보호_API_접근_제한() {
-        String token = JWT.token(claims -> claims.claim("status", "PENDING"), TestJwtServer.KEY_ID);
+        String token = AUTH.token(claims -> claims.claim("status", "PENDING"), TestAuthServer.KEY_ID);
         requestProtected(token)
                 .expectStatus().isForbidden()
                 .expectBody()
@@ -205,21 +205,21 @@ class GatewayAuthenticationTest {
     @Test
     @DisplayName("캐시된 공개키 사용과 JWKS 조회 장애의 공통 503 응답")
     void 캐시된_공개키_사용과_JWKS_조회_장애의_공통_503_응답() {
-        String cachedToken = JWT.token();
+        String cachedToken = AUTH.token();
         requestProtected(cachedToken).expectStatus().isNoContent();
 
-        JWT.setResponseStatus(503);
+        AUTH.setJwksStatus(503);
         try {
             requestProtected(cachedToken).expectStatus().isNoContent();
 
-            String uncachedToken = JWT.token(claims -> {}, "uncached-key");
+            String uncachedToken = AUTH.token(claims -> {}, "uncached-key");
             requestProtected(uncachedToken)
                     .expectStatus().isEqualTo(503)
                     .expectHeader().doesNotExist(HttpHeaders.WWW_AUTHENTICATE)
                     .expectBody()
                     .jsonPath("$.error.code").isEqualTo("GATEWAY_SERVICE_UNAVAILABLE");
         } finally {
-            JWT.setResponseStatus(200);
+            AUTH.setJwksStatus(200);
         }
     }
 

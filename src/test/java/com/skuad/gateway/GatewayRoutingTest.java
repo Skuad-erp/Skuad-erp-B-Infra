@@ -1,6 +1,6 @@
 package com.skuad.gateway;
 
-import com.skuad.gateway.support.TestJwtServer;
+import com.skuad.gateway.support.TestAuthServer;
 import org.junit.jupiter.api.AfterAll;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.DisplayName;
@@ -40,8 +40,8 @@ class GatewayRoutingTest {
     // 대상 서비스가 받은 요청 기록: "서비스 메서드 경로와 쿼리"
     private static final Queue<String> RECEIVED = new ConcurrentLinkedQueue<>();
 
-    // 테스트 JWKS 서버: Access 토큰 서명과 공개키 응답
-    private static final TestJwtServer JWT = new TestJwtServer();
+    // 테스트 User/Auth 인증 서버: Access 토큰 서명, 공개키, 서비스 토큰 발급과 로그인 세션 확인 응답
+    private static final TestAuthServer AUTH = new TestAuthServer();
 
     // 대상 서비스 5개: 서비스 이름별 테스트용 HTTP 서버 (임의 포트)
     private static final Map<String, DisposableServer> SERVICES = Map.of(
@@ -59,10 +59,10 @@ class GatewayRoutingTest {
     // Gateway 호출 클라이언트
     private WebTestClient client;
 
-    // 테스트 발급자, JWKS 조회 주소와 서비스별 라우트의 대상 주소 등록
+    // 테스트 인증 서버 주소와 서비스별 라우트의 대상 주소 등록
     @DynamicPropertySource
     static void serviceUris(DynamicPropertyRegistry registry) {
-        JWT.registerProperties(registry);
+        AUTH.registerProperties(registry);
         registry.add("USER_AUTH_URI", () -> uri("user-auth"));
         registry.add("ITEM_URI", () -> uri("item"));
         registry.add("INVENTORY_URI", () -> uri("inventory"));
@@ -73,7 +73,7 @@ class GatewayRoutingTest {
     @AfterAll
     static void stopServices() {
         SERVICES.values().forEach(DisposableServer::disposeNow);
-        JWT.close();
+        AUTH.close();
     }
 
     @BeforeEach
@@ -115,7 +115,7 @@ class GatewayRoutingTest {
     @DisplayName("경로 조건별 대상 서비스 전달")
     void 경로_조건별_대상_서비스_전달(String path, String service) {
         client.get().uri(path)
-                .headers(headers -> headers.setBearerAuth(JWT.token()))
+                .headers(headers -> headers.setBearerAuth(AUTH.token()))
                 .exchange()
                 .expectStatus().isOk()
                 .expectBody(String.class).isEqualTo(service + " GET " + path);
@@ -127,7 +127,7 @@ class GatewayRoutingTest {
     void 메서드_쿼리와_Authorization_헤더의_원형_전달() {
         // 인코딩된 쿼리를 URI 객체로 Gateway에 변형 없이 전송 (객체가 아니라 문자열로 보낼 시 재인코딩으로 인해 %가 %25로 변경)
         URI uri = URI.create("http://localhost:" + port + "/api/users/1/status?reason=a%20b&page=0");
-        String token = JWT.token();
+        String token = AUTH.token();
         client.method(HttpMethod.PATCH).uri(uri)
                 .headers(headers -> headers.setBearerAuth(token))
                 .exchange()
@@ -155,7 +155,7 @@ class GatewayRoutingTest {
     @DisplayName("대상 서비스가 보낸 404 응답을 그대로 전달")
     void 대상_서비스가_보낸_404_응답을_그대로_전달() {
         client.get().uri("/api/items/missing")
-                .headers(headers -> headers.setBearerAuth(JWT.token()))
+                .headers(headers -> headers.setBearerAuth(AUTH.token()))
                 .exchange()
                 .expectStatus().isNotFound()
                 .expectHeader().contentType(MediaType.APPLICATION_JSON)
@@ -167,7 +167,7 @@ class GatewayRoutingTest {
     @DisplayName("대상 서비스가 보낸 405 응답과 Allow 헤더를 그대로 전달")
     void 대상_서비스가_보낸_405_응답과_Allow_헤더를_그대로_전달() {
         client.delete().uri("/api/auth/app/method-not-allowed")
-                .headers(headers -> headers.setBearerAuth(JWT.token()))
+                .headers(headers -> headers.setBearerAuth(AUTH.token()))
                 .exchange()
                 .expectStatus().isEqualTo(405)
                 .expectHeader().valueEquals(HttpHeaders.ALLOW, "POST");

@@ -36,16 +36,17 @@ docker login ghcr.io --username YOUR_GITHUB_USERNAME
 | `USER_AUTH_DB_PASSWORD` | Compose 전용 DB 비밀번호 |
 | `SEED_USER_ENABLED` | 초기 사용자 계정 자동 생성 여부, 기본 `true` |
 | `SEED_USER_PASSWORD` | 신규 초기 계정의 공통 비밀번호, 조건은 `.env.example` 참고 |
-| `AUTH_ISSUER_URI` | 토큰 발급자, 로컬 Compose는 `http://user-auth:8080` |
-| `AUTH_JWKS_URI` | Gateway의 공개키 조회 주소, 로컬 Compose는 `http://user-auth:8080/oauth2/jwks` |
-| `AUTH_PRIVATE_KEY` | User/Auth의 RSA 서명용 개인키, 준비 방법은 [User/Auth README](https://github.com/Skuad-erp/Skuad-erp-B-User-auth#실행-준비) 참고 |
-| `*_CLIENT_SECRET` | 백엔드 서비스 토큰 발급용 client 비밀값 5개, 모두 필수. 서비스마다 `openssl rand -hex 32`로 생성 |
+| `AUTH_ISSUER_URI` | JWT 발급자 (iss), `http://user-auth:8080` |
+| `AUTH_JWKS_URI` | Gateway의 사용자 Access 토큰 검증에 사용할 공개키 조회 주소, `http://user-auth:8080/oauth2/jwks` |
+| `AUTH_TOKEN_URI` | 로그인 세션 확인에 사용할 백엔드 서비스 토큰 발급 주소, `http://user-auth:8080/internal/oauth2/token` |
+| `AUTH_PRIVATE_KEY` | User/Auth의 JWT 서명용 RSA 개인키, 준비 방법은 [User/Auth README](https://github.com/Skuad-erp/Skuad-erp-B-User-auth#실행-준비) 참고 |
+| `*_CLIENT_SECRET` | 서비스 토큰을 요청한 호출 서비스를 인증하는 데 사용할 비밀값 5개, 모두 필수 |
 
 - 초기 사용자: ADMIN 포함 8명, 재실행 시 기존 계정 유지와 누락 계정만 생성
 - DB 계정과 비밀번호: 빈 DB의 최초 초기화 시 적용, 기존 DB는 `.env` 변경만으로 변경되지 않음
 - 연결: Gateway만 `127.0.0.1`에 공개, 백엔드 서비스와 DB는 Compose 내부 네트워크 사용
 - 기존 Access 토큰 검증을 위해 재기동과 이미지 갱신 시 동일한 개인키 유지
-- client 비밀값: 각 호출 서비스에 같은 값 전달 (로컬 개발용, 공통 EC2 등 다른 환경에서는 값 분리)
+- client 비밀값: 각 호출 서비스와 User/Auth에 같은 값 설정 (로컬 개발용, 공통 EC2 등 다른 환경에서는 값 분리)
 
 ### 스크립트로 실행
 
@@ -131,12 +132,15 @@ docker compose --env-file .env --env-file .env.images.attempt logs --tail 100
 ## Gateway 단독 실행
 
 - `ISSUER_URI`는 User/Auth의 발급자 설정값, `JWKS_URI`는 Gateway 컨테이너에서 접근할 수 있는 공개키 조회 주소로 교체
+- `USER_AUTH_URI`는 Gateway 컨테이너에서 접근할 수 있는 User/Auth 주소로 교체. Gateway는 이 주소로 로그인 세션 확인 API 호출
+- `TOKEN_URI`는 User/Auth의 `/internal/oauth2/token` 주소로 교체. Gateway는 이 주소에서 세션 확인에 사용할 서비스 토큰 요청
+- `GATEWAY_CLIENT_SECRET`은 User/Auth에 설정한 Gateway client 비밀값으로 교체, `GATEWAY_CLIENT_ID`는 `gateway` 고정
 
 ### 로컬 이미지 빌드와 실행
 
 ```shell
 docker build -t skuad-gateway:local .
-docker run --rm -p 127.0.0.1:18080:8080 -e AUTH_ISSUER_URI=ISSUER_URI -e AUTH_JWKS_URI=JWKS_URI skuad-gateway:local
+docker run --rm -p 127.0.0.1:18080:8080 -e AUTH_ISSUER_URI=ISSUER_URI -e AUTH_JWKS_URI=JWKS_URI -e USER_AUTH_URI=USER_AUTH_URI -e AUTH_TOKEN_URI=TOKEN_URI -e GATEWAY_CLIENT_ID=gateway -e GATEWAY_CLIENT_SECRET=GATEWAY_CLIENT_SECRET skuad-gateway:local
 ```
 
 ### GHCR 이미지 실행
@@ -144,7 +148,7 @@ docker run --rm -p 127.0.0.1:18080:8080 -e AUTH_ISSUER_URI=ISSUER_URI -e AUTH_JW
 - `MAIN_COMMIT_SHA`: **main의 GHCR 발행 작업이 성공한 40자리 커밋 SHA**로 교체
 
 ```shell
-docker run --rm -p 127.0.0.1:18080:8080 -e AUTH_ISSUER_URI=ISSUER_URI -e AUTH_JWKS_URI=JWKS_URI ghcr.io/skuad-erp/gateway:MAIN_COMMIT_SHA
+docker run --rm -p 127.0.0.1:18080:8080 -e AUTH_ISSUER_URI=ISSUER_URI -e AUTH_JWKS_URI=JWKS_URI -e USER_AUTH_URI=USER_AUTH_URI -e AUTH_TOKEN_URI=TOKEN_URI -e GATEWAY_CLIENT_ID=gateway -e GATEWAY_CLIENT_SECRET=GATEWAY_CLIENT_SECRET ghcr.io/skuad-erp/gateway:MAIN_COMMIT_SHA
 ```
 
 - 실행 전 같은 호스트 포트의 Compose Gateway 또는 단독 컨테이너 종료 필요
