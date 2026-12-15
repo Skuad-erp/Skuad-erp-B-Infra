@@ -44,7 +44,7 @@ docker login ghcr.io --username YOUR_GITHUB_USERNAME
 
 - 초기 사용자: ADMIN 포함 8명, 재실행 시 기존 계정 유지와 누락 계정만 생성
 - DB 계정과 비밀번호: 빈 DB의 최초 초기화 시 적용, 기존 DB는 `.env` 변경만으로 변경되지 않음
-- 연결: Gateway만 `127.0.0.1`에 공개, 백엔드 서비스와 DB는 Compose 내부 네트워크 사용
+- 연결: 기본 Compose에서 Gateway만 `127.0.0.1`에 공개. User/Auth와 DB는 Compose 내부 네트워크 사용. 개발용 User/Auth 접속은 IDE 절 참고
 - 기존 Access 토큰 검증을 위해 재기동과 이미지 갱신 시 동일한 개인키 유지
 - client 비밀값: 각 호출 서비스와 User/Auth에 같은 값 설정 (로컬 개발용, 공통 EC2 등 다른 환경에서는 값 분리)
 
@@ -88,6 +88,27 @@ gh auth login
 docker compose --env-file .env --env-file .env.images up -d --wait --wait-timeout 180
 ```
 
+### IDE 개발용 User/Auth 접근
+
+IDE에서 User/Auth 접속 시 기본 Compose 파일에 개발용 설정 함께 적용
+
+```shell
+docker compose --env-file .env --env-file .env.images -f compose.yaml -f compose.dev.yaml up -d --wait --wait-timeout 180
+```
+
+| 항목 | IDE 설정값 |
+| --- | --- |
+| User/Auth 기본 주소 | `http://127.0.0.1:18081` |
+| `AUTH_ISSUER_URI` | `http://user-auth:8080` |
+| `AUTH_JWKS_URI` | `http://127.0.0.1:18081/oauth2/jwks` |
+| `AUTH_TOKEN_URI` | `http://127.0.0.1:18081/internal/oauth2/token` |
+| `{서비스}_CLIENT_SECRET` | Infra `.env`의 해당 서비스 값과 동일 |
+
+- 발급자 설정은 Access 토큰의 `iss`와 같은 값 유지
+- client ID와 허용 scope는 [User/Auth의 서비스 인증 가이드](https://github.com/Skuad-erp/Skuad-erp-B-User-auth/blob/main/docs/service-auth-guide.md) 참고
+- 개발용 구성에서만 User/Auth 포트를 열며 해당 PC에서만 접근 가능, DB는 Compose 내부 네트워크 사용
+- `update-images.ps1`로 이미지 갱신 후 개발용 접근이 필요하면 위 실행 명령 다시 실행
+
 ### 상태 확인과 종료
 
 ```shell
@@ -115,7 +136,7 @@ docker compose --env-file .env --env-file .env.images down --volumes
 | 기록 파일 | 내용 |
 | --- | --- |
 | `.env.images` | 마지막으로 정상 기동한 SHA |
-| `.env.images.previous` | 갱신 직전 성공 SHA의 백업 |
+| `.env.images.previous` | 컨테이너 갱신 직전에 백업한 기존 `.env.images` (기존 파일이 있을 때만 생성) |
 | `.env.images.attempt` | 진행 중이거나 실패한 갱신의 시도 SHA |
 
 - 조회, 구성 검증과 이미지 다운로드 실패: 컨테이너 갱신 중단
