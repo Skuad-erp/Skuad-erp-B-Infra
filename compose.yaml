@@ -8,6 +8,10 @@ services:
     ports:
       - "127.0.0.1:${GATEWAY_PORT:-18080}:8080"
 
+    # Gateway의 웹 CORS 허용 Origin 전달
+    environment:
+      CORS_ALLOWED_ORIGINS: "${CORS_ALLOWED_ORIGINS:-}"
+
     # 서비스 실행 의존성 (초기 기동 순서) 정의
     depends_on:
       user-auth:

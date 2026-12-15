@@ -26,7 +26,10 @@ import java.util.concurrent.ConcurrentLinkedQueue;
 import static org.assertj.core.api.Assertions.assertThat;
 
 // 서비스별 경로 그룹 라우팅 검증 (대상 서비스는 테스트용 HTTP 서버로 대체)
-@SpringBootTest(webEnvironment = SpringBootTest.WebEnvironment.RANDOM_PORT)
+@SpringBootTest(
+        webEnvironment = SpringBootTest.WebEnvironment.RANDOM_PORT,
+        properties = "CORS_ALLOWED_ORIGINS="
+)
 class GatewayRoutingTest {
 
     // 대상 서비스의 404 응답 본문 (Gateway가 변경 없이 전달하는지 확인)
@@ -123,6 +126,20 @@ class GatewayRoutingTest {
                 .expectStatus().isOk()
                 .expectHeader().valueEquals("X-Received-Authorization", "Bearer test-access-token")
                 .expectBody(String.class).isEqualTo("user-auth PATCH /api/users/1/status?reason=a%20b&page=0");
+    }
+
+    // 빈 CORS 설정에서 Origin을 포함한 웹 로그인 POST 전달과 CORS 허용 헤더 미포함 검증
+    @Test
+    @DisplayName("빈 CORS 설정의 웹 로그인 요청 전달")
+    void 빈_CORS_설정의_웹_로그인_요청_전달() {
+        client.post().uri("/api/auth/web/login")
+                .header(HttpHeaders.ORIGIN, "http://localhost:5173")
+                .header("X-Client", "web")
+                .exchange()
+                .expectStatus().isOk()
+                .expectHeader().doesNotExist(HttpHeaders.ACCESS_CONTROL_ALLOW_ORIGIN)
+                .expectHeader().doesNotExist(HttpHeaders.ACCESS_CONTROL_ALLOW_CREDENTIALS)
+                .expectBody(String.class).isEqualTo("user-auth POST /api/auth/web/login");
     }
 
     // 경로 그룹 안의 404: 대상 서비스의 상태와 본문을 그대로 전달

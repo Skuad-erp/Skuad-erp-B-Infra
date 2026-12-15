@@ -40,6 +40,11 @@ spring:
               predicates:
                 - Path=/api/sales-orders,/api/sales-orders/**,/api/sales/dashboard
 
+# 웹 CORS 허용 Origin (쉼표 구분, 빈 값이면 CORS 비활성화)
+app:
+  cors:
+    allowed-origins: ${CORS_ALLOWED_ORIGINS:}
+
 # Gateway 전체 상태만 공개 (상세 정보 숨김)
 management:
   # 엔드포인트 공통 설정

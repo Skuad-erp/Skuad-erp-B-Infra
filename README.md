@@ -30,6 +30,7 @@ docker login ghcr.io --username YOUR_GITHUB_USERNAME
 | 환경변수 | 내용 |
 | --- | --- |
 | `GATEWAY_PORT` | 로컬 PC의 Gateway 접속 포트, 기본 `18080` |
+| `CORS_ALLOWED_ORIGINS` | 교차 출처 호출을 허용할 웹 Origin 목록, 빈 값이면 Gateway CORS 미적용 |
 | `USER_AUTH_DB_NAME` | User/Auth DB 이름, `skuad_user` |
 | `USER_AUTH_DB_USERNAME` | Compose 전용 DB 계정 |
 | `USER_AUTH_DB_PASSWORD` | Compose 전용 DB 비밀번호 |
