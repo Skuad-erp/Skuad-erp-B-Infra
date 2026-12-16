@@ -21,7 +21,10 @@ param(
     [string]$ProcurementVersion,            # Procurement 이미지 버전을 저장할 변수
 
     [ValidatePattern('^[0-9a-fA-F]{40}$')]  # 숫자와 영문 a~f로 구성된 40자리인지 검사
-    [string]$SalesVersion                   # Sales 이미지 버전을 저장할 변수
+    [string]$SalesVersion,                  # Sales 이미지 버전을 저장할 변수
+
+    [ValidatePattern('^[0-9a-fA-F]{40}$')]  # 숫자와 영문 a~f로 구성된 40자리인지 검사
+    [string]$WebVersion                     # Web 이미지 버전을 저장할 변수
 )
 
 # 잘못된 변수나 속성 참조 등을 엄격하게 검사하도록 설정
@@ -98,6 +101,8 @@ function Get-PublishedVersion {
 # CI 실행 결과에 표시되는 Job 이름 (Procurement와 Sales는 별도 표시 이름을 지정하지 않아 Job ID로 조회)
 $koreanJobs = @('빌드 및 테스트', 'GHCR 이미지 발행')
 $jobIds = @('build-and-test', 'publish-image')
+# 웹은 Java 서비스와 구분되는 린트 및 빌드 Job 이름 사용
+$webJobs = @('린트와 빌드', 'GHCR 이미지 발행')
 
 # Name(콘솔 출력용 서비스 이름), Variable(Compose와 버전 기록 파일에 쓰는 환경변수 이름)
 # Repository(이미지를 발행하는 GitHub 레포), RequiredJobs(모두 성공해야 하는 CI Job 표시 이름)
@@ -144,6 +149,13 @@ $services = @(
         Repository = 'Skuad-erp/Skuad-erp-B-Sales'
         RequiredJobs = $jobIds
         Version = $SalesVersion
+    }
+    [pscustomobject]@{
+        Name = 'Web'
+        Variable = 'WEB_VERSION'
+        Repository = 'Skuad-erp/Skuad-erp-web'
+        RequiredJobs = $webJobs
+        Version = $WebVersion
     }
 )
 
@@ -217,7 +229,7 @@ try {
 
     # Compose 명령에서 공통으로 사용할 프로젝트 경로, 환경설정 파일 및 YAML 파일 인자 정의
     $composeArguments = @(
-        'compose', '--project-directory', $repoPath,
+        'compose', '--progress', 'plain', '--project-directory', $repoPath,
         '--env-file', $envPath, '--env-file', $attemptPath,
         '-f', (Join-Path $repoPath 'compose.yaml')
     )

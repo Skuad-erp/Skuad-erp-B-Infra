@@ -22,8 +22,9 @@ $attemptPath = Join-Path $testRoot '.env.images.attempt'
 $previousPath = Join-Path $testRoot '.env.images.previous'
 # 갱신 스크립트와 같은 순서의 이미지 버전 환경변수 목록 (적용값과 기록 파일 검증에 공통 사용)
 $versionVariables = @(
-    'GATEWAY_VERSION', 'USER_AUTH_VERSION', 'ITEM_VERSION',
-    'INVENTORY_VERSION', 'PROCUREMENT_VERSION', 'SALES_VERSION'
+    'GATEWAY_VERSION', 'USER_AUTH_VERSION',
+    'ITEM_VERSION', 'INVENTORY_VERSION', 'PROCUREMENT_VERSION', 'SALES_VERSION',
+    'WEB_VERSION'
 )
 # 서비스 순번에 해당하는 숫자를 40회 반복해 기존 성공 기록 구성 (백업과 실패 후 원본 보존 검증)
 $oldVersions = -join (0..($versionVariables.Count - 1) | ForEach-Object {
@@ -95,7 +96,7 @@ function gh {
         if ($global:ImageUpdateTestState.Mode -eq 'no-runs') { return '[]' }
 
         # 현재 테스트 모드가 최신 CI의 이미지 발행이 생략된 상황(skip-latest)인지 확인
-        if ($global:ImageUpdateTestState.Mode -eq 'skip-latest') {
+        if ($global:ImageUpdateTestState.Mode -in @('skip-latest', 'web-build-failure')) {
             # 최신 CI를 건너뛰고 이전 CI를 선택하는지 검증하기 위해 실행 이력 2건 구성
             # 각 실행 이력을 해시 테이블로 정의하고 실제 GitHub CLI의 응답 형식(JSON)으로 변환하여 반환
             return ConvertTo-Json @(
@@ -126,7 +127,9 @@ function gh {
 
     # 실제 GitHub 조회 결과에 맞춰 레포별 CI Job 표시 이름 선택
     # korean-jobs-only 모드에서는 일부러 한글 이름만 반환해 잘못된 성공 경로 재현
-    $jobNames = if (
+    $jobNames = if ($CommandArguments[$repoIndex + 1] -eq 'Skuad-erp/Skuad-erp-web') {
+        @('린트와 빌드', 'GHCR 이미지 발행')
+    } elseif (
         $global:ImageUpdateTestState.Mode -ne 'korean-jobs-only' -and
         $CommandArguments[$repoIndex + 1] -match '-(Procurement|Sales)$'
     ) {
@@ -147,7 +150,11 @@ function gh {
             @{
                 name = $jobNames[0]
                 status = 'completed'
-                conclusion = 'success'
+                conclusion = if (
+                    $global:ImageUpdateTestState.Mode -eq 'web-build-failure' -and
+                    $CommandArguments[$repoIndex + 1] -eq 'Skuad-erp/Skuad-erp-web' -and
+                    $CommandArguments[2] -eq '2'
+                ) { 'failure' } else { 'success' }
             }
             @{
                 name = $jobNames[1]
@@ -370,9 +377,9 @@ try {
     Reset-Scenario
 
     # SHA 소문자 변환 여부를 검증하기 위해 모든 서비스의 SHA를 대문자로 직접 지정하여 실행
-    # Gateway C, User/Auth D, Item E, Inventory F, Procurement와 Sales는 A 40개
+    # Gateway C, User/Auth D, Item E, Inventory F, Procurement와 Sales A, Web B 40개
     & $scriptPath -GatewayVersion ('C' * 40) -UserAuthVersion ('D' * 40) -ItemVersion ('E' * 40) `
-        -InventoryVersion ('F' * 40) -ProcurementVersion ('A' * 40) -SalesVersion ('A' * 40)
+        -InventoryVersion ('F' * 40) -ProcurementVersion ('A' * 40) -SalesVersion ('A' * 40) -WebVersion ('B' * 40)
 
     # 명령 호출 기록에서 gh로 시작하는 명령만 필터링
     # 모든 서비스의 SHA가 지정된 경우 GitHub 조회 명령의 호출 횟수가 0인지 검증
@@ -392,6 +399,7 @@ try {
         INVENTORY_VERSION = 'f' * 40
         PROCUREMENT_VERSION = 'a' * 40
         SALES_VERSION = 'a' * 40
+        WEB_VERSION = 'b' * 40
     }
 
     # Compose up 호출 시점에 기록된 서비스별 SHA를 소문자로 구성된 예상값과 비교
@@ -466,7 +474,7 @@ try {
 
     # 모든 서비스의 SHA를 직접 지정하여 테스트 대상 스크립트 실행
     & $scriptPath -GatewayVersion ('a' * 40) -UserAuthVersion ('b' * 40) -ItemVersion ('b' * 40) `
-        -InventoryVersion ('b' * 40) -ProcurementVersion ('b' * 40) -SalesVersion ('b' * 40)
+        -InventoryVersion ('b' * 40) -ProcurementVersion ('b' * 40) -SalesVersion ('b' * 40) -WebVersion ('b' * 40)
 
     # 최초 실행 성공을 모방한 뒤 버전 기록 파일이 생성됐는지 검증
     Assert-True (Test-Path -LiteralPath $versionsPath) '최초 실행의 적용 SHA 기록 누락'
@@ -660,6 +668,38 @@ try {
     $passed++
 
 
+
+    # === 웹 SHA 지정과 린트 및 빌드 실패 후보 제외 검증 ===
+
+    # 웹 SHA만 직접 지정하면 웹 원격 조회 없이 나머지 서비스 자동 선택
+    Reset-Scenario
+    & $scriptPath -WebVersion ('D' * 40)
+    Assert-True ($global:ImageUpdateTestState.Applied['WEB_VERSION'] -ceq ('d' * 40)) '웹 지정 SHA 적용 실패'
+    Assert-True (
+        @($global:ImageUpdateTestState.Commands | Where-Object {
+            $_ -like 'gh *Skuad-erp-web*'
+        }).Count -eq 0
+    ) '웹 지정 SHA에서 원격 조회 발생'
+    Assert-True ((Get-Content -LiteralPath $versionsPath) -contains ('WEB_VERSION=' + ('d' * 40))) '웹 성공 기록 누락'
+    Assert-True (Test-VersionsRestored) '웹 지정 후 환경변수 복원 실패'
+    $passed++
+
+    # 목록에 포함된 후보라도 웹 린트 및 빌드 Job이 실패했으면 이전 성공 SHA 선택
+    Reset-Scenario 'web-build-failure'
+    & $scriptPath
+    Assert-True ($global:ImageUpdateTestState.Applied['WEB_VERSION'] -ceq ('b' * 40)) '웹 빌드 실패 후보가 선택됐습니다.'
+    Assert-True (
+        @($global:ImageUpdateTestState.Commands | Where-Object {
+            $_ -like 'gh run view 1 --repo Skuad-erp/Skuad-erp-web*'
+        }).Count -eq 1
+    ) '이전 웹 성공 실행 조회 누락'
+    $passed++
+
+    # 웹 버전도 입력 형식 위반 시 외부 명령 실행 전에 거부
+    Reset-Scenario
+    Assert-UpdateFailure -ExpectedMessage 'WebVersion' -Parameters @{ WebVersion = 'not-a-sha' }
+    Assert-True ($global:ImageUpdateTestState.Commands.Count -eq 0) '잘못된 웹 SHA 입력 후 명령 실행 발생'
+    $passed++
 
     # === 전체 검증 결과 출력 ===
 

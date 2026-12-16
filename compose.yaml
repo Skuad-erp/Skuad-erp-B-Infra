@@ -40,6 +40,31 @@ services:
     # 재시작 정책: 컨테이너 종료 시 자동 재시작 (사용자의 명시적 중지 제외)
     restart: unless-stopped
 
+  # === web: 웹 화면과 같은 출처 API 요청 전달 ===
+  web:
+    # 웹 이미지의 API_UPSTREAM 기본값은 http://gateway:8080 사용
+    image: ghcr.io/skuad-erp/web:${WEB_VERSION:?WEB_VERSION_설정_필요}
+
+    # 웹과 앱의 로컬 접근 포트 (앱은 adb reverse로 연결)
+    ports:
+      - "127.0.0.1:${WEB_PORT:-18000}:8080"
+
+    # nginx의 IPv4 수신 주소를 명시해 localhost의 IPv6 해석에 따른 실패 방지
+    healthcheck:
+      test: ["CMD", "wget", "-q", "--spider", "http://127.0.0.1:8080/healthz"]
+      interval: 10s
+      timeout: 5s
+      retries: 6
+      start_period: 10s
+
+    # Gateway가 정상 기동한 뒤 웹 시작
+    depends_on:
+      gateway:
+        condition: service_healthy
+
+    # 컨테이너 종료 시 자동 재시작 (사용자의 명시적 중지 제외)
+    restart: unless-stopped
+
   # === user-auth: 사용자 및 인증 서비스 ===
   user-auth:
     # 실행할 GHCR 이미지 및 버전 지정
