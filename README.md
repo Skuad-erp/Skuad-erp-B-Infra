@@ -31,20 +31,25 @@ docker login ghcr.io --username YOUR_GITHUB_USERNAME
 | --- | --- |
 | `GATEWAY_PORT` | 로컬 PC의 Gateway 접속 포트, 기본 `18080` |
 | `CORS_ALLOWED_ORIGINS` | 교차 출처 호출을 허용할 웹 Origin 목록, 빈 값이면 Gateway CORS 미적용 |
-| `USER_AUTH_DB_NAME` | User/Auth DB 이름, `skuad_user` |
-| `USER_AUTH_DB_USERNAME` | Compose 전용 DB 계정 |
-| `USER_AUTH_DB_PASSWORD` | Compose 전용 DB 비밀번호 |
+| `{서비스}_DB_NAME` | 서비스별 DB 이름, `skuad_user`, `skuad_item`, `skuad_inventory`, `skuad_procurement`, `skuad_sales` |
+| `{서비스}_DB_USERNAME` | 서비스별 Compose 전용 DB 계정 (`USER_AUTH`, `ITEM`, `INVENTORY`, `PROCUREMENT`, `SALES`) |
+| `{서비스}_DB_PASSWORD` | 서비스별 Compose 전용 DB 비밀번호 |
 | `SEED_USER_ENABLED` | 초기 사용자 계정 자동 생성 여부, 기본 `true` |
 | `SEED_USER_PASSWORD` | 신규 초기 계정의 공통 비밀번호, 조건은 `.env.example` 참고 |
-| `AUTH_ISSUER_URI` | JWT 발급자 (iss), `http://user-auth:8080` |
-| `AUTH_JWKS_URI` | Gateway의 사용자 Access 토큰 검증에 사용할 공개키 조회 주소, Compose 기본값 `http://user-auth:8080/oauth2/jwks` |
-| `AUTH_TOKEN_URI` | 로그인 세션 확인에 사용할 백엔드 서비스 토큰 발급 주소, Compose 기본값 `http://user-auth:8080/internal/oauth2/token` |
+| `INVENTORY_SEED_DEMOENABLED` | Inventory 시연 재고와 초기 이동 이력 적재 여부, Compose 기본값 `false` |
+| `PROCUREMENT_PROFILES`, `SALES_PROFILES` | Procurement와 Sales 실행 프로파일, Compose 기본값 `postgres,service-auth`. `dev`를 추가하면 시연 구매 주문과 지점 발주 적재 |
+| `AUTH_ISSUER_URI` | JWT 발급자 (iss), 토큰 발급과 검증 서비스에 같은 값 적용, Compose 기본값 `http://user-auth:8080` |
+| `AUTH_JWKS_URI` | 사용자 Access 토큰 검증에 사용할 공개키 조회 주소, Compose 기본값 `http://user-auth:8080/oauth2/jwks` |
+| `AUTH_TOKEN_URI` | 내부 API 호출에 사용할 백엔드 서비스 토큰 발급 주소, Compose 기본값 `http://user-auth:8080/internal/oauth2/token` |
 | `AUTH_PRIVATE_KEY` | User/Auth의 JWT 서명용 RSA 개인키, 준비 방법은 [User/Auth README](https://github.com/Skuad-erp/Skuad-erp-B-User-auth#실행-준비) 참고 |
 | `*_CLIENT_SECRET` | 서비스 토큰을 요청한 호출 서비스를 인증하는 데 사용할 비밀값 5개, 모두 필수 |
 
 - 초기 사용자: ADMIN 포함 8명, 재실행 시 기존 계정 유지와 누락 계정만 생성
 - DB 계정과 비밀번호: 빈 DB의 최초 초기화 시 적용, 기존 DB는 `.env` 변경만으로 변경되지 않음
-- 연결: 기본 Compose에서 Gateway만 `127.0.0.1`에 공개. User/Auth와 DB는 Compose 내부 네트워크 사용. 개발용 User/Auth 접속은 IDE 절 참고
+- 시연 데이터: 시연용 DB 볼륨을 재사용할 때는 기존 시드 설정과 프로파일 유지
+- 시연 데이터 없이 검증할 때는 별도 Compose 프로젝트(`-p`)와 Gateway 포트(`GATEWAY_PORT`) 사용
+- 기존 `.env` 사용 시: `.env.example`에 추가된 서비스별 DB와 시연 데이터 항목 추가
+- 연결: 기본 Compose에서 Gateway만 `127.0.0.1`에 공개. 백엔드 서비스와 DB는 Compose 내부 네트워크 사용. 개발용 User/Auth 접속은 IDE 절 참고
 - 기존 Access 토큰 검증을 위해 재기동과 이미지 갱신 시 동일한 개인키 유지
 - client 비밀값: 각 호출 서비스와 User/Auth에 같은 값 설정 (로컬 개발용, 공통 EC2 등 다른 환경에서는 값 분리)
 
@@ -76,8 +81,8 @@ gh auth login
 .\scripts\update-images.ps1 -GatewayVersion GATEWAY_SHA -UserAuthVersion USER_AUTH_SHA
 ```
 
-- 두 서비스의 SHA를 모두 지정하면 GitHub CI 조회 생략
-- 한 서비스의 SHA만 지정하면 나머지는 최신 발행 성공 SHA 자동 선택
+- 지정할 수 있는 매개변수: `-GatewayVersion`, `-UserAuthVersion`, `-ItemVersion`, `-InventoryVersion`, `-ProcurementVersion`, `-SalesVersion`
+- 지정한 SHA를 우선 사용하고, 지정하지 않은 서비스만 최신 발행 성공 SHA 조회
 
 ### Compose 직접 실행
 
