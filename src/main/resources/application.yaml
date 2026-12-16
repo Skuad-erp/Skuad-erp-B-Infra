@@ -1,3 +1,87 @@
 spring:
   application:
     name: gateway-service
+
+  security:
+    oauth2:
+      resourceserver:
+        # Access 토큰의 발급자와 서명 검증용 공개키 조회 주소
+        jwt:
+          issuer-uri: ${AUTH_ISSUER_URI}
+          jwk-set-uri: ${AUTH_JWKS_URI}
+
+      # 로그인 세션 확인 호출에 사용할 Gateway 백엔드 서비스 토큰 발급 설정
+      client:
+        registration:
+          user-auth:
+            provider: user-auth
+            client-id: ${GATEWAY_CLIENT_ID}
+            client-secret: ${GATEWAY_CLIENT_SECRET}
+            client-authentication-method: client_secret_basic
+            authorization-grant-type: client_credentials
+            scope: user-auth
+        provider:
+          user-auth:
+            token-uri: ${AUTH_TOKEN_URI}
+
+  cloud:
+    gateway:
+      server:
+        webflux:
+          # 대상 서비스 호출 제한: 연결 2초, 응답 10초 (초과 시 자동 재시도 없음)
+          httpclient:
+            connect-timeout: 2000
+            response-timeout: 10s
+
+          # 서비스별 경로 그룹 라우팅
+          # 그룹 안의 API 존재 여부와 HTTP 메서드는 대상 서비스가 판정
+          # 컬렉션은 경로 자체와 하위 경로, dashboard는 정확한 경로만 등록
+          routes:
+            - id: user-auth
+              uri: ${USER_AUTH_URI:http://user-auth:8080}
+              predicates:
+                - Path=/api/auth/**,/api/users,/api/users/**
+
+            - id: item
+              uri: ${ITEM_URI:http://item:8080}
+              predicates:
+                - Path=/api/items,/api/items/**
+
+            - id: inventory
+              uri: ${INVENTORY_URI:http://inventory:8080}
+              predicates:
+                - Path=/api/warehouses,/api/warehouses/**,/api/tenancies,/api/tenancies/**,/api/stocks,/api/stocks/**,/api/stock-adjustments,/api/stock-adjustments/**,/api/stock-movements,/api/stock-movements/**,/api/stock-usages,/api/stock-usages/**,/api/inventory/dashboard
+
+            - id: procurement
+              uri: ${PROCUREMENT_URI:http://procurement:8080}
+              predicates:
+                - Path=/api/vendors,/api/vendors/**,/api/purchase-orders,/api/purchase-orders/**,/api/procurement/dashboard
+
+            - id: sales
+              uri: ${SALES_URI:http://sales:8080}
+              predicates:
+                - Path=/api/sales-orders,/api/sales-orders/**,/api/sales/dashboard
+
+app:
+  # 웹 CORS 허용 Origin (쉼표 구분, 빈 값이면 CORS 비활성화)
+  cors:
+    allowed-origins: ${CORS_ALLOWED_ORIGINS:}
+
+  # User/Auth 로그인 세션 확인 API 주소 (라우팅 대상 주소와 같은 User/Auth 사용)
+  auth:
+    session-verify-uri: ${USER_AUTH_URI:http://user-auth:8080}/internal/auth/sessions/verify
+
+# Gateway 전체 상태만 공개 (상세 정보 숨김)
+management:
+  # 엔드포인트 공통 설정
+  endpoints:
+    web:
+      exposure:
+        include: health
+  # 엔드포인트 개별 설정
+  endpoint:
+    health:
+      show-details: never
+      show-components: never
+      probes:
+        enabled: true
