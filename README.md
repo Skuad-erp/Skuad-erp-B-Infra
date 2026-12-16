@@ -37,8 +37,8 @@ docker login ghcr.io --username YOUR_GITHUB_USERNAME
 | `SEED_USER_ENABLED` | 초기 사용자 계정 자동 생성 여부, 기본 `true` |
 | `SEED_USER_PASSWORD` | 신규 초기 계정의 공통 비밀번호, 조건은 `.env.example` 참고 |
 | `AUTH_ISSUER_URI` | JWT 발급자 (iss), `http://user-auth:8080` |
-| `AUTH_JWKS_URI` | Gateway의 사용자 Access 토큰 검증에 사용할 공개키 조회 주소, `http://user-auth:8080/oauth2/jwks` |
-| `AUTH_TOKEN_URI` | 로그인 세션 확인에 사용할 백엔드 서비스 토큰 발급 주소, `http://user-auth:8080/internal/oauth2/token` |
+| `AUTH_JWKS_URI` | Gateway의 사용자 Access 토큰 검증에 사용할 공개키 조회 주소, Compose 기본값 `http://user-auth:8080/oauth2/jwks` |
+| `AUTH_TOKEN_URI` | 로그인 세션 확인에 사용할 백엔드 서비스 토큰 발급 주소, Compose 기본값 `http://user-auth:8080/internal/oauth2/token` |
 | `AUTH_PRIVATE_KEY` | User/Auth의 JWT 서명용 RSA 개인키, 준비 방법은 [User/Auth README](https://github.com/Skuad-erp/Skuad-erp-B-User-auth#실행-준비) 참고 |
 | `*_CLIENT_SECRET` | 서비스 토큰을 요청한 호출 서비스를 인증하는 데 사용할 비밀값 5개, 모두 필수 |
 
