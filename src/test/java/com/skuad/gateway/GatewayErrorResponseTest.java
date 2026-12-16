@@ -35,7 +35,7 @@ import static org.hamcrest.Matchers.nullValue;
 @Import(GatewayErrorResponseTest.TestErrorConfig.class)
 class GatewayErrorResponseTest {
 
-    // 테스트 대상 서비스: 지연 응답과 정상 수신한 503 및 504 재현
+    // 테스트 대상 서비스: 지연 응답, 응답 전 연결 종료 및 대상 서비스의 503과 504 재현
     private static final DisposableServer UPSTREAM = startUpstream();
 
     // 테스트 User/Auth 인증 서버: Access 토큰 서명, 공개키, 서비스 토큰 발급과 로그인 세션 확인 응답
@@ -106,11 +106,11 @@ class GatewayErrorResponseTest {
                 .jsonPath("$.components").doesNotHaveJsonPath();
     }
 
-    // 연결 거부와 응답 제한 시간 초과의 공통 503 확인
+    // 연결 거부, 응답 시간 초과와 응답 전 연결 종료의 공통 503 확인
     @ParameterizedTest
-    @ValueSource(strings = {"/api/sales-orders", "/api/items/slow"})
-    @DisplayName("대상 서비스 연결 거부와 응답 시간 초과의 공통 503")
-    void 대상_서비스_연결_거부와_응답_시간_초과의_공통_503(String path) {
+    @ValueSource(strings = {"/api/sales-orders", "/api/items/slow", "/api/items/close"})
+    @DisplayName("대상 서비스의 연결 거부, 응답 시간 초과와 응답 전 연결 종료의 공통 503")
+    void 대상_서비스의_연결_거부_응답_시간_초과와_응답_전_연결_종료의_공통_503(String path) {
         expectError(path, 503, "GATEWAY_SERVICE_UNAVAILABLE", "서비스에 연결할 수 없습니다. 잠시 후 다시 시도해 주세요.");
     }
 
@@ -154,7 +154,7 @@ class GatewayErrorResponseTest {
                         """.formatted(code, message), JsonCompareMode.STRICT);
     }
 
-    // 지연 응답과 오류 응답을 제공하는 Item 서버
+    // 지연 응답, 응답 전 연결 종료와 오류 응답을 재현하는 Item 서버
     private static DisposableServer startUpstream() {
         return HttpServer.create()
                 .host("127.0.0.1")
@@ -163,6 +163,10 @@ class GatewayErrorResponseTest {
                     if (request.uri().endsWith("/slow")) {
                         return Mono.delay(Duration.ofSeconds(3))
                                 .then(Mono.defer(() -> response.send().then()));
+                    }
+                    // 요청 수신 후 응답 헤더를 쓰기 전에 연결 종료
+                    if (request.uri().endsWith("/close")) {
+                        return response.withConnection(connection -> connection.dispose()).neverComplete();
                     }
 
                     int status = request.uri().endsWith("/504") ? 504 : 503;

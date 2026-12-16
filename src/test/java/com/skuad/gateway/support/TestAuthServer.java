@@ -57,6 +57,9 @@ public class TestAuthServer implements AutoCloseable {
     // JWKS 응답 상태: 장애 응답 재현에 사용
     private final AtomicInteger jwksStatus = new AtomicInteger(200);
 
+    // JWKS 응답 본문: 지정하지 않으면 테스트용 공개키 반환
+    private final AtomicReference<String> jwksBody = new AtomicReference<>();
+
     // 서비스 토큰 발급 응답 상태: 발급 실패 재현에 사용
     private final AtomicInteger tokenStatus = new AtomicInteger(200);
 
@@ -106,9 +109,10 @@ public class TestAuthServer implements AutoCloseable {
         registry.add("app.auth.session-verify-uri", () -> url("/internal/auth/sessions/verify"));
     }
 
-    // 장애 테스트에서 반환할 JWKS HTTP 상태 지정
-    public void setJwksStatus(int status) {
+    // 장애 테스트에서 반환할 JWKS의 HTTP 상태와 본문 지정
+    public void setJwksResponse(int status, String body) {
         jwksStatus.set(status);
+        jwksBody.set(body);
     }
 
     // 서비스 토큰 발급 응답의 HTTP 상태와 유효기간(초) 지정
@@ -145,7 +149,7 @@ public class TestAuthServer implements AutoCloseable {
 
     // 응답 설정, 발급 토큰 번호와 요청 기록을 기본 상태로 초기화 (유효 세션, 정상 발급, 지연 없음)
     public void reset() {
-        jwksStatus.set(200);
+        setJwksResponse(200, null);
         issuedTokens.set(0);
         setServiceTokenResponse(200, DEFAULT_TOKEN_EXPIRES_IN);
         setServiceTokenDelay(Duration.ZERO);
@@ -181,8 +185,14 @@ public class TestAuthServer implements AutoCloseable {
         if (status != 200) {
             return response.status(status).send().then();
         }
+
+        // 본문 지정 시 그 값을 사용하고, 없으면 테스트 공개키로 JWK Set 구성
+        String body = jwksBody.get();
+        if (body == null) {
+            body = new JWKSet(key.toPublicJWK()).toString();
+        }
         return response.header(HttpHeaders.CONTENT_TYPE, MediaType.APPLICATION_JSON_VALUE)
-                .sendString(Mono.just(new JWKSet(key.toPublicJWK()).toString()))
+                .sendString(Mono.just(body))
                 .then();
     }
 

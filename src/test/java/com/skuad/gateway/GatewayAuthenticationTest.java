@@ -88,10 +88,21 @@ class GatewayAuthenticationTest {
 
     // 무효한 토큰의 공통 401 응답과 invalid_token 인증 헤더 검증
     @ParameterizedTest
-    @ValueSource(strings = {"서명", "만료", "발급자", "client_id", "iat 누락", "sub 자료형", "미등록 키"})
+    @ValueSource(strings = {
+            "토큰 형식",
+            "서명",
+            "만료",
+            "발급자",
+            "client_id",
+            "iat 누락",
+            "sub 자료형",
+            "미등록 키"
+    })
     @DisplayName("무효한 Access 토큰의 공통 401 응답")
     void 무효한_Access_토큰의_공통_401_응답(String reason) {
         String token = switch (reason) {
+            // Bearer 헤더에서 추출할 수 있지만 JWT로 해석할 수 없는 값
+            case "토큰 형식" -> "malformed";
             case "서명" -> AUTH.tokenWithWrongSignature();
             case "만료" -> AUTH.token(
                     claims -> claims
@@ -202,13 +213,14 @@ class GatewayAuthenticationTest {
     }
 
     // 캐시된 공개키로 검증 성공, 캐시에 없는 공개키의 JWKS 조회 실패 시 503 검증
-    @Test
+    @ParameterizedTest
+    @CsvSource({"503,", "404,", "200,not a JWK Set"})
     @DisplayName("캐시된 공개키 사용과 JWKS 조회 장애의 공통 503 응답")
-    void 캐시된_공개키_사용과_JWKS_조회_장애의_공통_503_응답() {
+    void 캐시된_공개키_사용과_JWKS_조회_장애의_공통_503_응답(int status, String body) {
         String cachedToken = AUTH.token();
         requestProtected(cachedToken).expectStatus().isNoContent();
 
-        AUTH.setJwksStatus(503);
+        AUTH.setJwksResponse(status, body);
         try {
             requestProtected(cachedToken).expectStatus().isNoContent();
 
@@ -219,7 +231,7 @@ class GatewayAuthenticationTest {
                     .expectBody()
                     .jsonPath("$.error.code").isEqualTo("GATEWAY_SERVICE_UNAVAILABLE");
         } finally {
-            AUTH.setJwksStatus(200);
+            AUTH.setJwksResponse(200, null);
         }
     }
 

@@ -10,6 +10,7 @@ import org.springframework.web.server.ResponseStatusException;
 import org.springframework.web.server.ServerWebExchange;
 import org.springframework.web.server.WebExceptionHandler;
 import reactor.core.publisher.Mono;
+import reactor.netty.http.client.PrematureCloseException;
 
 import java.net.ConnectException;
 import java.net.NoRouteToHostException;
@@ -39,7 +40,7 @@ public class GatewayExceptionHandler implements WebExceptionHandler {
             return Mono.error(failure);
         }
 
-        // JWKS 요청 실패, 응답 읽기 시간 초과, 서버 5xx 중 하나로 판정된 경우 공통 503 반환
+        // JWKS 조회 또는 응답 해석 실패의 공통 503 반환
         if (failure instanceof JwksUnavailableException) {
             return responseWriter.write(
                     exchange.getResponse(),
@@ -66,7 +67,7 @@ public class GatewayExceptionHandler implements WebExceptionHandler {
 
         // 요청에 대한 라우트가 선택되었는지 확인
         if (exchange.getAttribute(GATEWAY_ROUTE_ATTR) != null) {
-            // 대상 서비스 연결 오류 또는 응답 시간 초과인지 확인
+            // 대상 서비스 연결 오류, 응답 전 연결 종료 또는 응답 시간 초과 확인
             if (isUpstreamFailure(failure)) {
                 // 공통 오류 응답 작성 및 반환 (GATEWAY_SERVICE_UNAVAILABLE)
                 return responseWriter.write(exchange.getResponse(), ErrorCode.GATEWAY_SERVICE_UNAVAILABLE);
@@ -88,12 +89,13 @@ public class GatewayExceptionHandler implements WebExceptionHandler {
         return responseWriter.write(exchange.getResponse(), ErrorCode.INTERNAL_SERVER_ERROR);
     }
 
-    // 예외 및 원인 확인: 대상 서비스의 연결 실패, 호스트 조회 실패, 응답 시간 초과 중 하나면 true
+    // 대상 서비스 예외 및 원인 확인 (연결 실패, 호스트 조회 실패, 조기 연결 종료, 응답 시간 초과)
     private boolean isUpstreamFailure(Throwable failure) {
         for (Throwable cause = failure; cause != null; cause = cause.getCause()) {
             if (cause instanceof ConnectException
                     || cause instanceof NoRouteToHostException
                     || cause instanceof UnknownHostException
+                    || cause instanceof PrematureCloseException
                     || cause instanceof TimeoutException) {
                 return true;
             }
