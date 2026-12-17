@@ -210,9 +210,36 @@ docker compose --env-file .env --env-file .env.images.attempt ps -a
 docker compose --env-file .env --env-file .env.images.attempt logs --tail 100
 ```
 
-원인 수정 후 갱신 명령 재실행. 이전 버전 복구는 DB 스키마와 이전 이미지의 호환성 확인 후 위의 특정 SHA 지정 명령 사용
+원인 수정 후 갱신 명령 재실행. 이전 버전으로 복구하려면 아래 구성에 맞는 절차 사용
 
-특정 SHA 지정 복구는 현재 Compose 구성 기준이므로, 서비스 구성이 다른 이전 Infra 버전으로 되돌릴 때는 해당 버전의 Compose와 이미지 SHA로 `up -d --remove-orphans`를 실행해 추가된 컨테이너까지 정리
+**현재 Compose 구성에서 이미지 복구**
+
+DB 스키마와 이전 이미지의 호환성 확인 후 위의 '특정 SHA 지정' 명령 사용
+
+**서비스 구성이 다른 이전 Infra 버전으로 복구**
+
+1. 버전 전환: 같은 폴더에서 복구할 커밋으로 전환
+2. 환경설정: 해당 버전 README에 따라 필수 환경변수 준비, DB 스키마와 복구할 이미지의 호환성 확인
+3. 프로젝트 이름: 최초 실행 시 `-p`를 사용했다면 아래 명령으로 설정. `PROJECT_NAME`은 당시 `-p`에 지정한 프로젝트 이름으로 교체
+
+   **Windows PowerShell**
+   ```powershell
+   $env:COMPOSE_PROJECT_NAME = 'PROJECT_NAME'
+   ```
+
+   **macOS**
+   ```shell
+   export COMPOSE_PROJECT_NAME=PROJECT_NAME
+   ```
+
+4. 이미지 복구: 해당 버전의 갱신 스크립트에 복구 대상 SHA를 지정해 실행
+5. 컨테이너 정리: 복구 성공 후 아래 명령 실행 (해당 Compose에 없는 컨테이너 제거)
+
+같은 터미널에서 실행. 개발용 `-f`를 사용했다면 해당 버전의 같은 파일 조합 적용
+
+```shell
+docker compose --env-file .env --env-file .env.images up -d --remove-orphans
+```
 
 ## Gateway 개발과 검증
 
