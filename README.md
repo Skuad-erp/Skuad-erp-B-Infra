@@ -212,6 +212,8 @@ docker compose --env-file .env --env-file .env.images.attempt logs --tail 100
 
 원인 수정 후 갱신 명령 재실행. 이전 버전 복구는 DB 스키마와 이전 이미지의 호환성 확인 후 위의 특정 SHA 지정 명령 사용
 
+특정 SHA 지정 복구는 현재 Compose 구성 기준이므로, 서비스 구성이 다른 이전 Infra 버전으로 되돌릴 때는 해당 버전의 Compose와 이미지 SHA로 `up -d --remove-orphans`를 실행해 추가된 컨테이너까지 정리
+
 ## Gateway 개발과 검증
 
 ### 단독 실행
