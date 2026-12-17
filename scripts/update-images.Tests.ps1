@@ -20,8 +20,16 @@ $versionsPath = Join-Path $testRoot '.env.images'
 $attemptPath = Join-Path $testRoot '.env.images.attempt'
 # 갱신 전 기존 이미지 SHA 백업 파일
 $previousPath = Join-Path $testRoot '.env.images.previous'
-# 기존 정상 기동 버전으로 사용할 가상의 40자리 SHA 정의
-$oldVersions = "GATEWAY_VERSION=$('1' * 40)`nUSER_AUTH_VERSION=$('2' * 40)`n"
+# 갱신 스크립트와 같은 순서의 이미지 버전 환경변수 목록 (적용값과 기록 파일 검증에 공통 사용)
+$versionVariables = @(
+    'GATEWAY_VERSION', 'USER_AUTH_VERSION',
+    'ITEM_VERSION', 'INVENTORY_VERSION', 'PROCUREMENT_VERSION', 'SALES_VERSION',
+    'WEB_VERSION'
+)
+# 서비스 순번에 해당하는 숫자를 40회 반복해 기존 성공 기록 구성 (백업과 실패 후 원본 보존 검증)
+$oldVersions = -join (0..($versionVariables.Count - 1) | ForEach-Object {
+    "$($versionVariables[$_])=$([string]($_ + 1) * 40)`n"
+})
 
 # 실행 설정: 실제 접속 정보 대신 사용할 테스트용 .env 내용 (DB 연결 없음)
 $envContent = "USER_AUTH_DB_NAME=skuad_test`nUSER_AUTH_DB_USERNAME=test`nUSER_AUTH_DB_PASSWORD=test-only`n"
@@ -29,9 +37,11 @@ $envContent = "USER_AUTH_DB_NAME=skuad_test`nUSER_AUTH_DB_USERNAME=test`nUSER_AU
 # 검증에 성공한 테스트 시나리오 수 (반복문 안의 각 실패 상황도 개별 집계)
 $passed = 0
 
-# 테스트 종료 후 복원할 기존 프로세스 환경변수 저장
-$originalGateway = [Environment]::GetEnvironmentVariable('GATEWAY_VERSION', 'Process')
-$originalUserAuth = [Environment]::GetEnvironmentVariable('USER_AUTH_VERSION', 'Process')
+# 테스트에서 임시 값을 덮어쓰기 전에 실제 터미널의 서비스별 이미지 환경변수 보관
+$originalVersions = @{}
+foreach ($variable in $versionVariables) {
+    $originalVersions[$variable] = [Environment]::GetEnvironmentVariable($variable, 'Process')
+}
 
 
 
@@ -86,7 +96,7 @@ function gh {
         if ($global:ImageUpdateTestState.Mode -eq 'no-runs') { return '[]' }
 
         # 현재 테스트 모드가 최신 CI의 이미지 발행이 생략된 상황(skip-latest)인지 확인
-        if ($global:ImageUpdateTestState.Mode -eq 'skip-latest') {
+        if ($global:ImageUpdateTestState.Mode -in @('skip-latest', 'web-build-failure')) {
             # 최신 CI를 건너뛰고 이전 CI를 선택하는지 검증하기 위해 실행 이력 2건 구성
             # 각 실행 이력을 해시 테이블로 정의하고 실제 GitHub CLI의 응답 형식(JSON)으로 변환하여 반환
             return ConvertTo-Json @(
@@ -115,6 +125,21 @@ function gh {
     # 현재 테스트 모드가 SHA 불일치 검증 모드(mismatched-sha)라면 정상 형식이지만 목록 조회 결과와 다른 SHA 설정
     if ($global:ImageUpdateTestState.Mode -eq 'mismatched-sha') { $sha = 'e' * 40 }
 
+    # 실제 GitHub 조회 결과에 맞춰 레포별 CI Job 표시 이름 선택
+    # korean-jobs-only 모드에서는 일부러 한글 이름만 반환해 잘못된 성공 경로 재현
+    $jobNames = if ($CommandArguments[$repoIndex + 1] -eq 'Skuad-erp/Skuad-erp-web') {
+        @('린트와 빌드', 'GHCR 이미지 발행')
+    } elseif (
+        $global:ImageUpdateTestState.Mode -ne 'korean-jobs-only' -and
+        $CommandArguments[$repoIndex + 1] -match '-(Procurement|Sales)$'
+    ) {
+        # Procurement와 Sales는 GitHub가 Job ID를 표시 이름으로 반환
+        @('build-and-test', 'publish-image')
+    } else {
+        # 나머지 레포의 정상 응답과 레포별 조건 실패 테스트에 사용할 한글 표시 이름
+        @('빌드 및 테스트', 'GHCR 이미지 발행')
+    }
+
     # 중첩된 Job 정보도 JSON에 포함하도록 변환 깊이를 4로 지정
     return ConvertTo-Json -Depth 4 @{
         # headSha(상세 조회 대상 CI의 커밋 SHA)
@@ -123,12 +148,16 @@ function gh {
         # name(Job 표시 이름), status(실행 상태), conclusion(성공 또는 생략 등의 최종 결과)
         jobs = @(
             @{
-                name = '빌드 및 테스트'
+                name = $jobNames[0]
                 status = 'completed'
-                conclusion = 'success'
+                conclusion = if (
+                    $global:ImageUpdateTestState.Mode -eq 'web-build-failure' -and
+                    $CommandArguments[$repoIndex + 1] -eq 'Skuad-erp/Skuad-erp-web' -and
+                    $CommandArguments[2] -eq '2'
+                ) { 'failure' } else { 'success' }
             }
             @{
-                name = 'GHCR 이미지 발행'
+                name = $jobNames[1]
                 status = 'completed'
                 conclusion = $conclusion
             }
@@ -171,10 +200,10 @@ function docker {
 
     # 명령어 인자 배열에 up이 포함되어 있는지 확인하여 Compose 갱신 명령인지 검사
     if ('up' -in $CommandArguments) {
-        # Compose up 호출 시점의 프로세스 환경변수에서 서비스별 SHA를 조회하여 기록
-        # 갱신 스크립트가 올바른 SHA를 선택했는지 검증하기 위한 값 (실제 컨테이너 적용 결과는 아님)
-        $global:ImageUpdateTestState.AppliedGateway = $env:GATEWAY_VERSION
-        $global:ImageUpdateTestState.AppliedUserAuth = $env:USER_AUTH_VERSION
+        # Compose up 명령 대역이 호출된 시점의 프로세스 환경변수를 저장 (선택한 SHA가 Compose에 전달되는지 검증)
+        foreach ($variable in $versionVariables) {
+            $global:ImageUpdateTestState.Applied[$variable] = [Environment]::GetEnvironmentVariable($variable, 'Process')
+        }
     }
 }
 
@@ -195,11 +224,8 @@ function Reset-Scenario {
         # 명령 호출 횟수가 정해져 있지 않으므로 요소를 추가할 수 있는 문자열 리스트 생성
         Commands = [Collections.Generic.List[string]]::new()
 
-        # AppliedGateway(Compose up 호출 시점의 Gateway SHA)를 빈 문자열로 초기화
-        AppliedGateway = ''
-
-        # AppliedUserAuth(Compose up 호출 시점의 User/Auth SHA)를 빈 문자열로 초기화
-        AppliedUserAuth = ''
+        # Applied(Compose up 호출 시점의 서비스별 SHA, 환경변수 이름이 키)를 빈 해시 테이블로 초기화
+        Applied = @{}
     }
 
     # 테스트용 .env 파일과 기존 성공 버전 기록 파일의 내용을 초기값으로 덮어쓰기
@@ -212,10 +238,20 @@ function Reset-Scenario {
         if (Test-Path -LiteralPath $path) { Remove-Item -LiteralPath $path -Force }
     }
 
-    # 터미널에 기존 이미지 환경변수가 남아 있는 상황을 재현하기 위해 가상의 기존 값 설정
-    # 갱신 시 선택한 SHA가 우선 적용되고 갱신 종료 후 기존 값으로 복원되는지 검증
-    $env:GATEWAY_VERSION = 'original-gateway'
-    $env:USER_AUTH_VERSION = 'original-user-auth'
+    # 터미널에 기존 값이 남은 상황을 재현 (갱신 중 선택한 SHA 적용과 종료 후 원래 값 복원 검증)
+    foreach ($variable in $versionVariables) {
+        [Environment]::SetEnvironmentVariable($variable, "original-$variable", 'Process')
+    }
+}
+
+
+
+# === 서비스별 프로세스 환경변수가 갱신 실행 이전의 기준값으로 복원됐는지 확인 ===
+function Test-VersionsRestored {
+    # 초기화할 때 넣은 original-<환경변수 이름>과 다른 값이 하나도 없으면 복원 성공
+    @($versionVariables | Where-Object {
+        [Environment]::GetEnvironmentVariable($_, 'Process') -cne "original-$_"
+    }).Count -eq 0
 }
 
 
@@ -268,8 +304,7 @@ function Assert-UpdateFailure {
     Assert-True ([IO.File]::ReadAllText($versionsPath) -ceq $oldVersions) '기존 적용 버전이 변경됐습니다.'
 
     # 서비스별 프로세스 환경변수가 갱신 실행 이전의 기준값과 정확히 일치하는지 검증
-    Assert-True ($env:GATEWAY_VERSION -ceq 'original-gateway') '실패 후 Gateway 환경변수 복원 실패'
-    Assert-True ($env:USER_AUTH_VERSION -ceq 'original-user-auth') '실패 후 User/Auth 환경변수 복원 실패'
+    Assert-True (Test-VersionsRestored) '실패 후 서비스별 이미지 환경변수 복원 실패'
 }
 
 
@@ -293,19 +328,21 @@ try {
     & $scriptPath
 
     # Compose up 호출 시점에 기록된 Gateway SHA가 이전 이미지 발행 성공 SHA(a 40개)와 일치하는지 검증
-    Assert-True ($global:ImageUpdateTestState.AppliedGateway -ceq ('a' * 40)) 'Gateway 발행 성공 SHA 선택 실패'
+    Assert-True ($global:ImageUpdateTestState.Applied['GATEWAY_VERSION'] -ceq ('a' * 40)) 'Gateway 발행 성공 SHA 선택 실패'
 
-    # Compose up 호출 시점에 기록된 User/Auth SHA가 이전 이미지 발행 성공 SHA(b 40개)와 일치하는지 검증
-    Assert-True ($global:ImageUpdateTestState.AppliedUserAuth -ceq ('b' * 40)) 'User/Auth 발행 성공 SHA 선택 실패'
+    # 최신 CI에서 발행이 생략된 경우 나머지 서비스도 이전 발행 성공 SHA(b 40개)를 적용하는지 확인
+    foreach ($variable in $versionVariables | Where-Object { $_ -ne 'GATEWAY_VERSION' }) {
+        Assert-True ($global:ImageUpdateTestState.Applied[$variable] -ceq ('b' * 40)) "$variable 발행 성공 SHA 선택 실패"
+    }
 
     # 명령 호출 기록에서 main 브랜치의 push 이벤트로 실행된 성공 CI 목록 조회 명령만 필터링
-    # 필터링 결과의 요소 수가 2인지 확인하여 두 서비스의 CI 목록 조회 조건 검증
+    # 필터링 결과의 요소 수가 서비스 수와 같은지 확인하여 서비스별 CI 목록 조회 조건 검증
     Assert-True (
         @(
             $global:ImageUpdateTestState.Commands | Where-Object {
                 $_ -like 'gh run list*--branch main --event push --status success*'
             }
-        ).Count -eq 2
+        ).Count -eq $versionVariables.Count
     ) 'main push 성공 CI 조회 조건 누락'
 
     # 이전 버전 백업 파일의 전체 내용을 읽고 갱신 전 성공 버전 기록과 일치하는지 검증
@@ -334,16 +371,18 @@ try {
 
 
 
-    # === 테스트 2: 두 서비스의 SHA 직접 지정 및 기존 환경설정 보존 검증 ===
+    # === 테스트 2: 모든 서비스의 SHA 직접 지정 및 기존 환경설정 보존 검증 ===
 
     # 정상 실행 모드(normal)로 테스트 환경 초기화
     Reset-Scenario
 
-    # SHA 소문자 변환 여부를 검증하기 위해 두 서비스의 SHA를 대문자로 직접 지정하여 실행
-    & $scriptPath -GatewayVersion ('C' * 40) -UserAuthVersion ('D' * 40)
+    # SHA 소문자 변환 여부를 검증하기 위해 모든 서비스의 SHA를 대문자로 직접 지정하여 실행
+    # Gateway C, User/Auth D, Item E, Inventory F, Procurement와 Sales A, Web B 40개
+    & $scriptPath -GatewayVersion ('C' * 40) -UserAuthVersion ('D' * 40) -ItemVersion ('E' * 40) `
+        -InventoryVersion ('F' * 40) -ProcurementVersion ('A' * 40) -SalesVersion ('A' * 40) -WebVersion ('B' * 40)
 
     # 명령 호출 기록에서 gh로 시작하는 명령만 필터링
-    # 두 서비스의 SHA가 모두 지정된 경우 GitHub 조회 명령의 호출 횟수가 0인지 검증
+    # 모든 서비스의 SHA가 지정된 경우 GitHub 조회 명령의 호출 횟수가 0인지 검증
     Assert-True (
         @(
             $global:ImageUpdateTestState.Commands | Where-Object {
@@ -352,18 +391,27 @@ try {
         ).Count -eq 0
     ) '고정 SHA에서 GitHub 조회 발생'
 
+    # 서비스별로 기대하는 소문자 SHA (환경변수 이름이 키)
+    $expectedVersions = @{
+        GATEWAY_VERSION = 'c' * 40
+        USER_AUTH_VERSION = 'd' * 40
+        ITEM_VERSION = 'e' * 40
+        INVENTORY_VERSION = 'f' * 40
+        PROCUREMENT_VERSION = 'a' * 40
+        SALES_VERSION = 'a' * 40
+        WEB_VERSION = 'b' * 40
+    }
+
     # Compose up 호출 시점에 기록된 서비스별 SHA를 소문자로 구성된 예상값과 비교
     # 대소문자를 구분하여 직접 지정한 대문자 SHA가 소문자로 변환됐는지 검증
-    Assert-True (
-        $global:ImageUpdateTestState.AppliedGateway -ceq ('c' * 40) -and
-        $global:ImageUpdateTestState.AppliedUserAuth -ceq ('d' * 40)
-    ) '지정 SHA의 소문자 변환 및 적용 실패'
+    foreach ($variable in $versionVariables) {
+        Assert-True (
+            $global:ImageUpdateTestState.Applied[$variable] -ceq $expectedVersions[$variable]
+        ) "$variable 지정 SHA의 소문자 변환 및 적용 실패"
+    }
 
-    # 갱신 완료 후 두 서비스의 프로세스 환경변수가 갱신 이전의 기준값으로 복원됐는지 검증
-    Assert-True (
-        $env:GATEWAY_VERSION -ceq 'original-gateway' -and
-        $env:USER_AUTH_VERSION -ceq 'original-user-auth'
-    ) '터미널 환경변수 복원 실패'
+    # 갱신 완료 후 서비스별 프로세스 환경변수가 갱신 이전의 기준값으로 복원됐는지 검증
+    Assert-True (Test-VersionsRestored) '터미널 환경변수 복원 실패'
 
     # 테스트용 .env 파일의 전체 내용을 읽고 갱신 전 내용과 비교하여 변경 여부 검증
     Assert-True ([IO.File]::ReadAllText((Join-Path $testRoot '.env')) -ceq $envContent) '.env 내용 변경 발생'
@@ -371,14 +419,16 @@ try {
     # 정상 기동 이후 생성된 성공 버전 파일의 내용을 줄 단위로 읽어 배열에 저장
     $savedVersions = @(Get-Content -LiteralPath $versionsPath)
 
-    # 성공 버전 파일의 줄 수가 2인지 확인하여 예상하지 않은 항목이 기록됐는지 검증
-    Assert-True ($savedVersions.Count -eq 2) '성공 SHA 파일의 항목 수 불일치'
+    # 성공 버전 파일의 줄 수가 서비스 수와 같은지 확인하여 예상하지 않은 항목이 기록됐는지 검증
+    Assert-True ($savedVersions.Count -eq $versionVariables.Count) '성공 SHA 파일의 항목 수 불일치'
 
-    # 첫 번째 줄에 Gateway 환경변수 이름과 소문자로 변환된 SHA가 정확히 기록됐는지 검증
-    Assert-True ($savedVersions[0] -ceq ('GATEWAY_VERSION=' + ('c' * 40))) 'Gateway 성공 SHA 기록 실패'
-
-    # 두 번째 줄에 User/Auth 환경변수 이름과 소문자로 변환된 SHA가 정확히 기록됐는지 검증
-    Assert-True ($savedVersions[1] -ceq ('USER_AUTH_VERSION=' + ('d' * 40))) 'User/Auth 성공 SHA 기록 실패'
+    # 각 줄에 서비스 정의 순서대로 환경변수 이름과 소문자로 변환된 SHA가 정확히 기록됐는지 검증
+    for ($index = 0; $index -lt $versionVariables.Count; $index++) {
+        $variable = $versionVariables[$index]
+        Assert-True (
+            $savedVersions[$index] -ceq "$variable=$($expectedVersions[$variable])"
+        ) "$variable 성공 SHA 기록 실패"
+    }
 
     $passed++
 
@@ -392,11 +442,13 @@ try {
     # Gateway SHA만 직접 지정하여 테스트 대상 스크립트 실행
     & $scriptPath -GatewayVersion ('c' * 40)
 
-    # Gateway는 직접 지정한 SHA(c 40개), User/Auth는 자동 조회한 SHA(b 40개)를 사용하는지 검증
-    Assert-True (
-        $global:ImageUpdateTestState.AppliedGateway -ceq ('c' * 40) -and
-        $global:ImageUpdateTestState.AppliedUserAuth -ceq ('b' * 40)
-    ) '서비스별 SHA 지정 실패'
+    # Gateway에는 GitHub 조회 없이 직접 지정한 SHA(c 40개)가 적용되는지 검증
+    Assert-True ($global:ImageUpdateTestState.Applied['GATEWAY_VERSION'] -ceq ('c' * 40)) 'Gateway 지정 SHA 적용 실패'
+
+    # 직접 지정하지 않은 서비스에는 각 레포에서 자동 조회한 SHA(b 40개)가 적용되는지 검증
+    foreach ($variable in $versionVariables | Where-Object { $_ -ne 'GATEWAY_VERSION' }) {
+        Assert-True ($global:ImageUpdateTestState.Applied[$variable] -ceq ('b' * 40)) "$variable 자동 조회 SHA 적용 실패"
+    }
 
     # 명령 호출 기록에서 Infra 레포에 대한 GitHub 조회 명령만 필터링
     # SHA를 직접 지정한 서비스의 조회 명령 호출 횟수가 0인지 검증
@@ -420,8 +472,9 @@ try {
     # 초기화 과정에서 생성된 기존 성공 버전 파일을 삭제하여 최초 실행 상황 재현
     Remove-Item -LiteralPath $versionsPath -Force
 
-    # 두 서비스의 SHA를 직접 지정하여 테스트 대상 스크립트 실행
-    & $scriptPath -GatewayVersion ('a' * 40) -UserAuthVersion ('b' * 40)
+    # 모든 서비스의 SHA를 직접 지정하여 테스트 대상 스크립트 실행
+    & $scriptPath -GatewayVersion ('a' * 40) -UserAuthVersion ('b' * 40) -ItemVersion ('b' * 40) `
+        -InventoryVersion ('b' * 40) -ProcurementVersion ('b' * 40) -SalesVersion ('b' * 40) -WebVersion ('b' * 40)
 
     # 최초 실행 성공을 모방한 뒤 버전 기록 파일이 생성됐는지 검증
     Assert-True (Test-Path -LiteralPath $versionsPath) '최초 실행의 적용 SHA 기록 누락'
@@ -595,6 +648,59 @@ try {
 
 
 
+    # === 테스트 14: 레포별 CI Job 이름 조건 적용 검증 ===
+
+    # 모든 레포의 CI가 한글 Job 이름만 반환하는 테스트 모드(korean-jobs-only)로 초기화
+    Reset-Scenario 'korean-jobs-only'
+
+    # Procurement에서 필요한 build-and-test와 publish-image를 찾지 못해 SHA 선택이 실패하는지 검증
+    Assert-UpdateFailure -ExpectedMessage 'Skuad-erp-B-Procurement 최근 성공 CI 100건에서 빌드와 이미지 발행 성공 이력을 찾지 못했습니다.'
+
+    # 유효한 SHA를 선택하지 못했으므로 Docker 명령이 호출되지 않았는지 검증
+    Assert-True (
+        @(
+            $global:ImageUpdateTestState.Commands | Where-Object {
+                $_ -like 'docker *'
+            }
+        ).Count -eq 0
+    ) '레포별 Job 조건 실패 이후 Docker 호출 발생'
+
+    $passed++
+
+
+
+    # === 웹 SHA 지정과 린트 및 빌드 실패 후보 제외 검증 ===
+
+    # 웹 SHA만 직접 지정하면 웹 원격 조회 없이 나머지 서비스 자동 선택
+    Reset-Scenario
+    & $scriptPath -WebVersion ('D' * 40)
+    Assert-True ($global:ImageUpdateTestState.Applied['WEB_VERSION'] -ceq ('d' * 40)) '웹 지정 SHA 적용 실패'
+    Assert-True (
+        @($global:ImageUpdateTestState.Commands | Where-Object {
+            $_ -like 'gh *Skuad-erp-web*'
+        }).Count -eq 0
+    ) '웹 지정 SHA에서 원격 조회 발생'
+    Assert-True ((Get-Content -LiteralPath $versionsPath) -contains ('WEB_VERSION=' + ('d' * 40))) '웹 성공 기록 누락'
+    Assert-True (Test-VersionsRestored) '웹 지정 후 환경변수 복원 실패'
+    $passed++
+
+    # 목록에 포함된 후보라도 웹 린트 및 빌드 Job이 실패했으면 이전 성공 SHA 선택
+    Reset-Scenario 'web-build-failure'
+    & $scriptPath
+    Assert-True ($global:ImageUpdateTestState.Applied['WEB_VERSION'] -ceq ('b' * 40)) '웹 빌드 실패 후보가 선택됐습니다.'
+    Assert-True (
+        @($global:ImageUpdateTestState.Commands | Where-Object {
+            $_ -like 'gh run view 1 --repo Skuad-erp/Skuad-erp-web*'
+        }).Count -eq 1
+    ) '이전 웹 성공 실행 조회 누락'
+    $passed++
+
+    # 웹 버전도 입력 형식 위반 시 외부 명령 실행 전에 거부
+    Reset-Scenario
+    Assert-UpdateFailure -ExpectedMessage 'WebVersion' -Parameters @{ WebVersion = 'not-a-sha' }
+    Assert-True ($global:ImageUpdateTestState.Commands.Count -eq 0) '잘못된 웹 SHA 입력 후 명령 실행 발생'
+    $passed++
+
     # === 전체 검증 결과 출력 ===
 
     # 검증에 성공한 전체 테스트 시나리오 수 출력
@@ -610,9 +716,10 @@ try {
     # 테스트 성공 여부와 관계없이 전역 테스트 상태 제거 (변수가 없으면 오류 표시 생략)
     Remove-Variable -Name ImageUpdateTestState -Scope Global -ErrorAction SilentlyContinue
 
-    # 전체 테스트 실행 이전에 저장한 실제 프로세스 환경변수 값으로 복원
-    [Environment]::SetEnvironmentVariable('GATEWAY_VERSION', $originalGateway, 'Process')
-    [Environment]::SetEnvironmentVariable('USER_AUTH_VERSION', $originalUserAuth, 'Process')
+    # 테스트용 original- 값을 제거하고 전체 테스트 실행 전에 보관한 실제 터미널 값 복원
+    foreach ($variable in $versionVariables) {
+        [Environment]::SetEnvironmentVariable($variable, $originalVersions[$variable], 'Process')
+    }
 
     # 삭제 대상인 테스트 디렉터리 경로를 절대 경로로 변환
     $resolvedRoot = [IO.Path]::GetFullPath($testRoot)

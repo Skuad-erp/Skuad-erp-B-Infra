@@ -5,11 +5,26 @@
 
 # 외부에서 전달받을 서비스별 이미지 SHA 정의
 param(
-    [ValidatePattern('^[0-9a-fA-F]{40}$')] # 숫자와 영문 a~f로 구성된 40자리인지 검사
-    [string]$GatewayVersion, # Gateway 이미지 버전을 저장할 변수
+    [ValidatePattern('^[0-9a-fA-F]{40}$')]  # 숫자와 영문 a~f로 구성된 40자리인지 검사
+    [string]$GatewayVersion,                # Gateway 이미지 버전을 저장할 변수
 
-    [ValidatePattern('^[0-9a-fA-F]{40}$')] # 숫자와 영문 a~f로 구성된 40자리인지 검사
-    [string]$UserAuthVersion # User/Auth 이미지 버전을 저장할 변수
+    [ValidatePattern('^[0-9a-fA-F]{40}$')]  # 숫자와 영문 a~f로 구성된 40자리인지 검사
+    [string]$UserAuthVersion,               # User/Auth 이미지 버전을 저장할 변수
+
+    [ValidatePattern('^[0-9a-fA-F]{40}$')]  # 숫자와 영문 a~f로 구성된 40자리인지 검사
+    [string]$ItemVersion,                   # Item 이미지 버전을 저장할 변수
+
+    [ValidatePattern('^[0-9a-fA-F]{40}$')]  # 숫자와 영문 a~f로 구성된 40자리인지 검사
+    [string]$InventoryVersion,              # Inventory 이미지 버전을 저장할 변수
+
+    [ValidatePattern('^[0-9a-fA-F]{40}$')]  # 숫자와 영문 a~f로 구성된 40자리인지 검사
+    [string]$ProcurementVersion,            # Procurement 이미지 버전을 저장할 변수
+
+    [ValidatePattern('^[0-9a-fA-F]{40}$')]  # 숫자와 영문 a~f로 구성된 40자리인지 검사
+    [string]$SalesVersion,                  # Sales 이미지 버전을 저장할 변수
+
+    [ValidatePattern('^[0-9a-fA-F]{40}$')]  # 숫자와 영문 a~f로 구성된 40자리인지 검사
+    [string]$WebVersion                     # Web 이미지 버전을 저장할 변수
 )
 
 # 잘못된 변수나 속성 참조 등을 엄격하게 검사하도록 설정
@@ -38,8 +53,8 @@ function Invoke-CheckedCommand {
 
 # === main push의 빌드 및 테스트와 GHCR 발행이 모두 성공한 최신 SHA 조회 ===
 function Get-PublishedVersion {
-    # Repository(조회할 GitHub 레포의 조직/레포 이름) 정의
-    param([string]$Repository)
+    # Repository(조회할 GitHub 레포)와 RequiredJobs(이미지 선택에 필요한 CI Job 표시 이름) 정의
+    param([string]$Repository, [string[]]$RequiredJobs)
 
     # main push로 실행된 CI 성공 이력을 최대 100건 조회
     # 실행 ID와 커밋 SHA를 JSON으로 반환받아 PowerShell 객체로 변환
@@ -62,8 +77,11 @@ function Get-PublishedVersion {
             $_.status -eq 'completed' -and $_.conclusion -eq 'success'
         } | ForEach-Object { $_.name })
 
-        # 빌드 및 테스트, GHCR 이미지 발행 Job의 성공 여부 확인
-        if ('빌드 및 테스트' -in $successfulJobs -and 'GHCR 이미지 발행' -in $successfulJobs) {
+        # 서비스에 필요한 Job 중 성공 목록에 없는 이름 수집 (실패하거나 생략된 Job 포함)
+        $missingJobs = @($RequiredJobs | Where-Object { $_ -notin $successfulJobs })
+
+        # 필요한 Job이 모두 성공한 첫 실행 선택 (이미지 발행이 생략된 최신 CI는 건너뜀)
+        if ($missingJobs.Count -eq 0) {
             # GitHub CLI에서 조회한 SHA의 형식과, 목록 및 상세 조회 간 일치 여부 검증
             if ($details.headSha -notmatch '^[0-9a-fA-F]{40}$' -or $details.headSha -ne $run.headSha) {
                 throw "$Repository CI의 커밋 SHA 확인 실패"
@@ -76,6 +94,70 @@ function Get-PublishedVersion {
     # 조회 범위 내 이미지 발행 성공 이력이 없으면 예외 발생
     throw "$Repository 최근 성공 CI 100건에서 빌드와 이미지 발행 성공 이력을 찾지 못했습니다."
 }
+
+
+
+# === 서비스별 이미지 정보 정의 ===
+# CI 실행 결과에 표시되는 Job 이름 (Procurement와 Sales는 별도 표시 이름을 지정하지 않아 Job ID로 조회)
+$koreanJobs = @('빌드 및 테스트', 'GHCR 이미지 발행')
+$jobIds = @('build-and-test', 'publish-image')
+# 웹은 Java 서비스와 구분되는 린트 및 빌드 Job 이름 사용
+$webJobs = @('린트와 빌드', 'GHCR 이미지 발행')
+
+# Name(콘솔 출력용 서비스 이름), Variable(Compose와 버전 기록 파일에 쓰는 환경변수 이름)
+# Repository(이미지를 발행하는 GitHub 레포), RequiredJobs(모두 성공해야 하는 CI Job 표시 이름)
+# Version(직접 지정한 SHA 또는 자동 조회 결과), 목록 순서는 버전 기록 파일 순서에 사용
+$services = @(
+    [pscustomobject]@{
+        Name = 'Gateway'
+        Variable = 'GATEWAY_VERSION'
+        Repository = 'Skuad-erp/Skuad-erp-B-Infra'
+        RequiredJobs = $koreanJobs
+        Version = $GatewayVersion
+    }
+    [pscustomobject]@{
+        Name = 'User/Auth'
+        Variable = 'USER_AUTH_VERSION'
+        Repository = 'Skuad-erp/Skuad-erp-B-User-auth'
+        RequiredJobs = $koreanJobs
+        Version = $UserAuthVersion
+    }
+    [pscustomobject]@{
+        Name = 'Item'
+        Variable = 'ITEM_VERSION'
+        Repository = 'Skuad-erp/Skuad-erp-B-Item'
+        RequiredJobs = $koreanJobs
+        Version = $ItemVersion
+    }
+    [pscustomobject]@{
+        Name = 'Inventory'
+        Variable = 'INVENTORY_VERSION'
+        Repository = 'Skuad-erp/Skuad-erp-B-Inventory'
+        RequiredJobs = $koreanJobs
+        Version = $InventoryVersion
+    }
+    [pscustomobject]@{
+        Name = 'Procurement'
+        Variable = 'PROCUREMENT_VERSION'
+        Repository = 'Skuad-erp/Skuad-erp-B-Procurement'
+        RequiredJobs = $jobIds
+        Version = $ProcurementVersion
+    }
+    [pscustomobject]@{
+        Name = 'Sales'
+        Variable = 'SALES_VERSION'
+        Repository = 'Skuad-erp/Skuad-erp-B-Sales'
+        RequiredJobs = $jobIds
+        Version = $SalesVersion
+    }
+    [pscustomobject]@{
+        Name = 'Web'
+        Variable = 'WEB_VERSION'
+        Repository = 'Skuad-erp/Skuad-erp-web'
+        RequiredJobs = $webJobs
+        Version = $WebVersion
+    }
+)
 
 
 
@@ -104,16 +186,18 @@ if (-not (Test-Path -LiteralPath $envPath -PathType Leaf)) {
 if (-not (Get-Command docker -ErrorAction SilentlyContinue)) {
     throw 'Docker CLI 설치와 PATH 설정을 확인해 주세요.'
 }
-# 이미지 SHA 자동 조회가 필요한 경우 GitHub CLI 호출 가능 여부 검사
-if ((-not $GatewayVersion -or -not $UserAuthVersion) -and -not (Get-Command gh -ErrorAction SilentlyContinue)) {
+# SHA를 지정하지 않은 서비스가 있을 때만 gh 설치 확인 (모두 지정하면 원격 조회 생략)
+if (@($services | Where-Object { -not $_.Version }).Count -gt 0 -and -not (Get-Command gh -ErrorAction SilentlyContinue)) {
     throw '최신 SHA 조회에는 GitHub CLI 설치와 gh auth login이 필요합니다.'
 }
 
 # === 기존 프로세스 환경설정 보존 ===
 
-# 갱신 작업 종료 후 복원할 기존 프로세스 환경변수 저장
-$originalGatewayVersion = [Environment]::GetEnvironmentVariable('GATEWAY_VERSION', 'Process')
-$originalUserAuthVersion = [Environment]::GetEnvironmentVariable('USER_AUTH_VERSION', 'Process')
+# 기존 프로세스의 이미지 버전 보관 (환경변수 이름을 키로 사용하고, 미설정값도 보관)
+$originalVersions = @{}
+foreach ($service in $services) {
+    $originalVersions[$service.Variable] = [Environment]::GetEnvironmentVariable($service.Variable, 'Process')
+}
 
 # 기존 콘솔 출력 인코딩 저장
 $originalOutputEncoding = [Console]::OutputEncoding
@@ -124,37 +208,36 @@ try {
     # GitHub CLI의 한글 Job 이름 처리를 위해 콘솔 출력 인코딩을 UTF-8로 설정
     [Console]::OutputEncoding = [Text.UTF8Encoding]::new($false)
 
-    # 서비스의 이미지 발행 성공 SHA 조회 (앞서 작성한 함수 사용 - 지정값이 없을 시 최신 이미지 자동 선택)
-    if (-not $GatewayVersion) {
-        $GatewayVersion = Get-PublishedVersion 'Skuad-erp/Skuad-erp-B-Infra'
-    }
-    if (-not $UserAuthVersion) {
-        $UserAuthVersion = Get-PublishedVersion 'Skuad-erp/Skuad-erp-B-User-auth'
-    }
-    # SHA를 소문자로 통일
-    $GatewayVersion = $GatewayVersion.ToLowerInvariant()
-    $UserAuthVersion = $UserAuthVersion.ToLowerInvariant()
+    # 서비스마다 이번 갱신에 사용할 SHA를 확정하고 Compose 실행에 적용
+    foreach ($service in $services) {
+        # SHA가 빠진 서비스만 해당 레포의 CI 성공 조건으로 최신 발행 버전 조회
+        if (-not $service.Version) {
+            $service.Version = Get-PublishedVersion $service.Repository $service.RequiredJobs
+        }
 
-    # Compose의 환경변수 우선순위에 따라, 선택한 SHA를 프로세스 환경변수에 임시 적용
-    $env:GATEWAY_VERSION = $GatewayVersion
-    $env:USER_AUTH_VERSION = $UserAuthVersion
+        # 직접 지정한 대문자 SHA도 이미지 태그와 기록 파일에서 소문자로 통일
+        $service.Version = $service.Version.ToLowerInvariant()
 
-    # 이번 갱신에서 적용할 SHA를 .env.images.attempt에 BOM(인코딩 표식) 없는 UTF-8로 기록
+        # 터미널에 남아 있던 값보다 이번에 선택한 SHA를 Compose가 사용하도록 임시 적용
+        [Environment]::SetEnvironmentVariable($service.Variable, $service.Version, 'Process')
+    }
+
+    # 선택한 모든 SHA를 Compose 입력용 .env.images.attempt에 서비스 순서대로 기록 (BOM 없는 UTF-8)
     [IO.File]::WriteAllLines($attemptPath, [string[]]@(
-        "GATEWAY_VERSION=$GatewayVersion"
-        "USER_AUTH_VERSION=$UserAuthVersion"
+        $services | ForEach-Object { "$($_.Variable)=$($_.Version)" }
     ), [Text.UTF8Encoding]::new($false))
 
     # Compose 명령에서 공통으로 사용할 프로젝트 경로, 환경설정 파일 및 YAML 파일 인자 정의
     $composeArguments = @(
-        'compose', '--project-directory', $repoPath,
+        'compose', '--progress', 'plain', '--project-directory', $repoPath,
         '--env-file', $envPath, '--env-file', $attemptPath,
         '-f', (Join-Path $repoPath 'compose.yaml')
     )
 
     # 이번 갱신에서 사용할 서비스별 이미지 SHA 출력
-    Write-Host "Gateway: $GatewayVersion"
-    Write-Host "User/Auth: $UserAuthVersion"
+    foreach ($service in $services) {
+        Write-Host "$($service.Name): $($service.Version)"
+    }
 
     # Compose 구성의 유효성 검증 (--quiet로 출력값 생략, 성공 여부만 확인)
     $null = Invoke-CheckedCommand 'docker' ($composeArguments + @('config', '--quiet'))
@@ -195,7 +278,8 @@ try {
     # 스크립트 실행 전 콘솔 출력 인코딩 복원
     [Console]::OutputEncoding = $originalOutputEncoding
 
-    # 임시로 설정한 이미지 환경변수를 스크립트 실행 전 값으로 복원
-    [Environment]::SetEnvironmentVariable('GATEWAY_VERSION', $originalGatewayVersion, 'Process')
-    [Environment]::SetEnvironmentVariable('USER_AUTH_VERSION', $originalUserAuthVersion, 'Process')
+    # 성공 여부와 관계없이 기존 이미지 환경변수 복원 (미설정이던 변수는 제거)
+    foreach ($service in $services) {
+        [Environment]::SetEnvironmentVariable($service.Variable, $originalVersions[$service.Variable], 'Process')
+    }
 }

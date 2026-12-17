@@ -14,7 +14,7 @@ services:
       CORS_ALLOWED_ORIGINS: "${CORS_ALLOWED_ORIGINS:-}"
 
       # 사용자 Access 토큰 검증에 사용할 발급자와 공개키 조회 주소
-      AUTH_ISSUER_URI: ${AUTH_ISSUER_URI:?AUTH_ISSUER_URI 설정 필요}
+      AUTH_ISSUER_URI: ${AUTH_ISSUER_URI:-http://user-auth:8080}
       AUTH_JWKS_URI: ${AUTH_JWKS_URI:-http://user-auth:8080/oauth2/jwks}
 
       # 로그인 세션 확인에 사용할 백엔드 서비스 토큰 발급 주소
@@ -40,6 +40,31 @@ services:
     # 재시작 정책: 컨테이너 종료 시 자동 재시작 (사용자의 명시적 중지 제외)
     restart: unless-stopped
 
+  # === web: 웹 화면과 같은 출처 API 요청 전달 ===
+  web:
+    # 웹 이미지의 API_UPSTREAM 기본값은 http://gateway:8080 사용
+    image: ghcr.io/skuad-erp/web:${WEB_VERSION:?WEB_VERSION_설정_필요}
+
+    # 웹과 앱의 로컬 접근 포트 (앱은 adb reverse로 연결)
+    ports:
+      - "127.0.0.1:${WEB_PORT:-18000}:8080"
+
+    # nginx의 IPv4 수신 주소를 명시해 localhost의 IPv6 해석에 따른 실패 방지
+    healthcheck:
+      test: ["CMD", "wget", "-q", "--spider", "http://127.0.0.1:8080/healthz"]
+      interval: 10s
+      timeout: 5s
+      retries: 6
+      start_period: 10s
+
+    # Gateway가 정상 기동한 뒤 웹 시작
+    depends_on:
+      gateway:
+        condition: service_healthy
+
+    # 컨테이너 종료 시 자동 재시작 (사용자의 명시적 중지 제외)
+    restart: unless-stopped
+
   # === user-auth: 사용자 및 인증 서비스 ===
   user-auth:
     # 실행할 GHCR 이미지 및 버전 지정
@@ -57,7 +82,7 @@ services:
       SEED_USER_PASSWORD: ${SEED_USER_PASSWORD:-}
 
       # JWT 발급자와 서명용 RSA 개인키
-      AUTH_ISSUER_URI: ${AUTH_ISSUER_URI:?AUTH_ISSUER_URI 설정 필요}
+      AUTH_ISSUER_URI: ${AUTH_ISSUER_URI:-http://user-auth:8080}
       AUTH_PRIVATE_KEY: ${AUTH_PRIVATE_KEY:?AUTH_PRIVATE_KEY 설정 필요}
 
       # 서비스 토큰을 요청한 호출 서비스를 인증하는 데 사용할 비밀값
@@ -66,6 +91,9 @@ services:
       INVENTORY_CLIENT_SECRET: ${INVENTORY_CLIENT_SECRET:?INVENTORY_CLIENT_SECRET 설정 필요}
       PROCUREMENT_CLIENT_SECRET: ${PROCUREMENT_CLIENT_SECRET:?PROCUREMENT_CLIENT_SECRET 설정 필요}
       SALES_CLIENT_SECRET: ${SALES_CLIENT_SECRET:?SALES_CLIENT_SECRET 설정 필요}
+
+      # 내부 API 호출 대상 주소
+      INVENTORY_BASE_URL: http://inventory:8080
 
     # 서비스 실행 의존성 (초기 기동 순서) 정의
     depends_on:
@@ -110,7 +138,278 @@ services:
     # 재시작 정책
     restart: unless-stopped
 
+  # === item: 부품 서비스 ===
+  item:
+    # 실행할 GHCR 이미지 및 버전 지정
+    image: ghcr.io/skuad-erp/item:${ITEM_VERSION:?ITEM_VERSION_설정_필요}
+
+    # Item 실행 설정
+    environment:
+      # Item DB 연결
+      DB_URL: jdbc:postgresql://item-db:5432/${ITEM_DB_NAME:?ITEM_DB_NAME 설정 필요}
+      DB_USERNAME: ${ITEM_DB_USERNAME:?ITEM_DB_USERNAME 설정 필요}
+      DB_PASSWORD: ${ITEM_DB_PASSWORD:?ITEM_DB_PASSWORD 설정 필요}
+
+      # 사용자 Access 토큰 검증에 사용할 발급자와 공개키 조회 주소
+      AUTH_ISSUER_URI: ${AUTH_ISSUER_URI:-http://user-auth:8080}
+      AUTH_JWKS_URI: ${AUTH_JWKS_URI:-http://user-auth:8080/oauth2/jwks}
+
+    # 서비스 실행 의존성 (초기 기동 순서) 정의
+    depends_on:
+      item-db:
+        condition: service_healthy
+
+    # 헬스 체크
+    healthcheck:
+      test: ["CMD", "curl", "--fail", "--silent", "--max-time", "3", "--output", "/dev/null", "http://localhost:8080/actuator/health"]
+      interval: 10s
+      timeout: 5s
+      retries: 6
+      start_period: 60s
+
+    # 재시작 정책
+    restart: unless-stopped
+
+  # === item-db: Item DB ===
+  item-db:
+    # 공식 이미지 사용
+    image: postgres:17-alpine
+
+    # PostgreSQL 공식 이미지가 DB를 최초 초기화할 때 사용
+    environment:
+      POSTGRES_DB: ${ITEM_DB_NAME:?ITEM_DB_NAME 설정 필요}
+      POSTGRES_USER: ${ITEM_DB_USERNAME:?ITEM_DB_USERNAME 설정 필요}
+      POSTGRES_PASSWORD: ${ITEM_DB_PASSWORD:?ITEM_DB_PASSWORD 설정 필요}
+
+    # 컨테이너 재생성 후에도 Item DB 데이터 유지
+    volumes:
+      - item-data:/var/lib/postgresql/data
+
+    # 헬스 체크 (PostgreSQL 검사)
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -h 127.0.0.1 -U \"$${POSTGRES_USER}\" -d \"$${POSTGRES_DB}\""]
+      interval: 5s
+      timeout: 5s
+      retries: 6
+      start_period: 10s
+
+    # 재시작 정책
+    restart: unless-stopped
+
+  # === inventory: 창고, 소속과 재고 서비스 ===
+  inventory:
+    # 실행할 GHCR 이미지 및 버전 지정
+    image: ghcr.io/skuad-erp/inventory:${INVENTORY_VERSION:?INVENTORY_VERSION_설정_필요}
+
+    # Inventory 실행 설정
+    environment:
+      # Inventory DB 연결
+      DB_URL: jdbc:postgresql://inventory-db:5432/${INVENTORY_DB_NAME:?INVENTORY_DB_NAME 설정 필요}
+      DB_USERNAME: ${INVENTORY_DB_USERNAME:?INVENTORY_DB_USERNAME 설정 필요}
+      DB_PASSWORD: ${INVENTORY_DB_PASSWORD:?INVENTORY_DB_PASSWORD 설정 필요}
+
+      # 사용자 Access 토큰 검증에 사용할 발급자와 공개키 조회 주소
+      AUTH_ISSUER_URI: ${AUTH_ISSUER_URI:-http://user-auth:8080}
+      AUTH_JWKS_URI: ${AUTH_JWKS_URI:-http://user-auth:8080/oauth2/jwks}
+
+      # Sales 내부 API 호출에 사용할 백엔드 서비스 토큰 발급 주소와 client 설정
+      AUTH_TOKEN_URI: ${AUTH_TOKEN_URI:-http://user-auth:8080/internal/oauth2/token}
+      INVENTORY_CLIENT_ID: inventory
+      INVENTORY_CLIENT_SECRET: ${INVENTORY_CLIENT_SECRET:?INVENTORY_CLIENT_SECRET 설정 필요}
+
+      # 내부 API 호출 대상 주소
+      SALES_BASE_URL: http://sales:8080
+
+      # 시연 재고와 초기 이동 이력 적재 여부 (DB 볼륨을 처음 만들 때만 적재)
+      INVENTORY_SEED_DEMOENABLED: ${INVENTORY_SEED_DEMOENABLED:-false}
+
+    # 서비스 실행 의존성 (초기 기동 순서) 정의
+    depends_on:
+      inventory-db:
+        condition: service_healthy
+
+    # 헬스 체크
+    healthcheck:
+      test: ["CMD", "curl", "--fail", "--silent", "--max-time", "3", "--output", "/dev/null", "http://localhost:8080/actuator/health"]
+      interval: 10s
+      timeout: 5s
+      retries: 6
+      start_period: 60s
+
+    # 재시작 정책
+    restart: unless-stopped
+
+  # === inventory-db: Inventory DB ===
+  inventory-db:
+    # 공식 이미지 사용
+    image: postgres:17-alpine
+
+    # PostgreSQL 공식 이미지가 DB를 최초 초기화할 때 사용
+    environment:
+      POSTGRES_DB: ${INVENTORY_DB_NAME:?INVENTORY_DB_NAME 설정 필요}
+      POSTGRES_USER: ${INVENTORY_DB_USERNAME:?INVENTORY_DB_USERNAME 설정 필요}
+      POSTGRES_PASSWORD: ${INVENTORY_DB_PASSWORD:?INVENTORY_DB_PASSWORD 설정 필요}
+
+    # 컨테이너 재생성 후에도 Inventory DB 데이터 유지
+    volumes:
+      - inventory-data:/var/lib/postgresql/data
+
+    # 헬스 체크 (PostgreSQL 검사)
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -h 127.0.0.1 -U \"$${POSTGRES_USER}\" -d \"$${POSTGRES_DB}\""]
+      interval: 5s
+      timeout: 5s
+      retries: 6
+      start_period: 10s
+
+    # 재시작 정책
+    restart: unless-stopped
+
+  # === procurement: 공급사와 구매 주문 서비스 ===
+  procurement:
+    # 실행할 GHCR 이미지 및 버전 지정
+    image: ghcr.io/skuad-erp/procurement:${PROCUREMENT_VERSION:?PROCUREMENT_VERSION_설정_필요}
+
+    # Procurement 실행 설정
+    environment:
+      # 실행 프로파일: PostgreSQL 연결과 서비스 토큰 사용 (dev 추가 시 시연 구매 주문 적재)
+      SPRING_PROFILES_ACTIVE: ${PROCUREMENT_PROFILES:-postgres,service-auth}
+
+      # Procurement DB 연결
+      DB_URL: jdbc:postgresql://procurement-db:5432/${PROCUREMENT_DB_NAME:?PROCUREMENT_DB_NAME 설정 필요}
+      DB_USERNAME: ${PROCUREMENT_DB_USERNAME:?PROCUREMENT_DB_USERNAME 설정 필요}
+      DB_PASSWORD: ${PROCUREMENT_DB_PASSWORD:?PROCUREMENT_DB_PASSWORD 설정 필요}
+
+      # 사용자 Access 토큰 검증에 사용할 발급자와 공개키 조회 주소
+      AUTH_ISSUER_URI: ${AUTH_ISSUER_URI:-http://user-auth:8080}
+      AUTH_JWKS_URI: ${AUTH_JWKS_URI:-http://user-auth:8080/oauth2/jwks}
+
+      # Item과 Inventory 내부 API 호출에 사용할 백엔드 서비스 토큰 발급 주소와 client 설정
+      AUTH_TOKEN_URI: ${AUTH_TOKEN_URI:-http://user-auth:8080/internal/oauth2/token}
+      PROCUREMENT_CLIENT_ID: procurement
+      PROCUREMENT_CLIENT_SECRET: ${PROCUREMENT_CLIENT_SECRET:?PROCUREMENT_CLIENT_SECRET 설정 필요}
+
+      # 내부 API 호출 대상 주소
+      ITEM_BASE_URL: http://item:8080
+      INVENTORY_BASE_URL: http://inventory:8080
+
+    # 서비스 실행 의존성 (초기 기동 순서) 정의
+    depends_on:
+      procurement-db:
+        condition: service_healthy
+
+    # 헬스 체크
+    healthcheck:
+      test: ["CMD", "curl", "--fail", "--silent", "--max-time", "3", "--output", "/dev/null", "http://localhost:8080/actuator/health"]
+      interval: 10s
+      timeout: 5s
+      retries: 6
+      start_period: 60s
+
+    # 재시작 정책
+    restart: unless-stopped
+
+  # === procurement-db: Procurement DB ===
+  procurement-db:
+    # 공식 이미지 사용
+    image: postgres:17-alpine
+
+    # PostgreSQL 공식 이미지가 DB를 최초 초기화할 때 사용
+    environment:
+      POSTGRES_DB: ${PROCUREMENT_DB_NAME:?PROCUREMENT_DB_NAME 설정 필요}
+      POSTGRES_USER: ${PROCUREMENT_DB_USERNAME:?PROCUREMENT_DB_USERNAME 설정 필요}
+      POSTGRES_PASSWORD: ${PROCUREMENT_DB_PASSWORD:?PROCUREMENT_DB_PASSWORD 설정 필요}
+
+    # 컨테이너 재생성 후에도 Procurement DB 데이터 유지
+    volumes:
+      - procurement-data:/var/lib/postgresql/data
+
+    # 헬스 체크 (PostgreSQL 검사)
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -h 127.0.0.1 -U \"$${POSTGRES_USER}\" -d \"$${POSTGRES_DB}\""]
+      interval: 5s
+      timeout: 5s
+      retries: 6
+      start_period: 10s
+
+    # 재시작 정책
+    restart: unless-stopped
+
+  # === sales: 지점 발주와 출고 서비스 ===
+  sales:
+    # 실행할 GHCR 이미지 및 버전 지정
+    image: ghcr.io/skuad-erp/sales:${SALES_VERSION:?SALES_VERSION_설정_필요}
+
+    # Sales 실행 설정
+    environment:
+      # 실행 프로파일: PostgreSQL 연결과 서비스 토큰 사용 (dev 추가 시 시연 지점 발주 적재)
+      SPRING_PROFILES_ACTIVE: ${SALES_PROFILES:-postgres,service-auth}
+
+      # Sales DB 연결
+      DB_URL: jdbc:postgresql://sales-db:5432/${SALES_DB_NAME:?SALES_DB_NAME 설정 필요}
+      DB_USERNAME: ${SALES_DB_USERNAME:?SALES_DB_USERNAME 설정 필요}
+      DB_PASSWORD: ${SALES_DB_PASSWORD:?SALES_DB_PASSWORD 설정 필요}
+
+      # 사용자 Access 토큰 검증에 사용할 발급자와 공개키 조회 주소
+      AUTH_ISSUER_URI: ${AUTH_ISSUER_URI:-http://user-auth:8080}
+      AUTH_JWKS_URI: ${AUTH_JWKS_URI:-http://user-auth:8080/oauth2/jwks}
+
+      # Item과 Inventory 내부 API 호출에 사용할 백엔드 서비스 토큰 발급 주소와 client 설정
+      AUTH_TOKEN_URI: ${AUTH_TOKEN_URI:-http://user-auth:8080/internal/oauth2/token}
+      SALES_CLIENT_ID: sales
+      SALES_CLIENT_SECRET: ${SALES_CLIENT_SECRET:?SALES_CLIENT_SECRET 설정 필요}
+
+      # 내부 API 호출 대상 주소
+      ITEM_BASE_URL: http://item:8080
+      INVENTORY_BASE_URL: http://inventory:8080
+
+    # 서비스 실행 의존성 (초기 기동 순서) 정의
+    depends_on:
+      sales-db:
+        condition: service_healthy
+
+    # 헬스 체크
+    healthcheck:
+      test: ["CMD", "curl", "--fail", "--silent", "--max-time", "3", "--output", "/dev/null", "http://localhost:8080/actuator/health"]
+      interval: 10s
+      timeout: 5s
+      retries: 6
+      start_period: 60s
+
+    # 재시작 정책
+    restart: unless-stopped
+
+  # === sales-db: Sales DB ===
+  sales-db:
+    # 공식 이미지 사용
+    image: postgres:17-alpine
+
+    # PostgreSQL 공식 이미지가 DB를 최초 초기화할 때 사용
+    environment:
+      POSTGRES_DB: ${SALES_DB_NAME:?SALES_DB_NAME 설정 필요}
+      POSTGRES_USER: ${SALES_DB_USERNAME:?SALES_DB_USERNAME 설정 필요}
+      POSTGRES_PASSWORD: ${SALES_DB_PASSWORD:?SALES_DB_PASSWORD 설정 필요}
+
+    # 컨테이너 재생성 후에도 Sales DB 데이터 유지
+    volumes:
+      - sales-data:/var/lib/postgresql/data
+
+    # 헬스 체크 (PostgreSQL 검사)
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -h 127.0.0.1 -U \"$${POSTGRES_USER}\" -d \"$${POSTGRES_DB}\""]
+      interval: 5s
+      timeout: 5s
+      retries: 6
+      start_period: 10s
+
+    # 재시작 정책
+    restart: unless-stopped
+
 
 # Compose에서 사용할 명명된 볼륨 정의
 volumes:
   user-auth-data:
+  item-data:
+  inventory-data:
+  procurement-data:
+  sales-data:
