@@ -214,7 +214,35 @@ docker compose --env-file .env --env-file .env.images.attempt logs --tail 100
 
 **현재 Compose 구성에서 이미지 복구**
 
-DB 스키마와 이전 이미지의 호환성 확인 후 위의 '특정 SHA 지정' 명령 사용
+DB 스키마와 복구할 이미지의 호환성 확인 후, 정상 조합의 SHA를 아래 7개 매개변수에 모두 지정 (생략한 서비스는 최신 SHA 자동 선택)
+
+교체값: `GATEWAY_SHA`, `USER_AUTH_SHA`, `ITEM_SHA`, `INVENTORY_SHA`, `PROCUREMENT_SHA`, `SALES_SHA`, `WEB_SHA`를 `.env.images`의 해당 서비스 SHA로 교체
+
+원하는 정상 조합이 기록돼 있지 않다면 별도로 보관한 정상 SHA 사용
+
+**Windows PowerShell**
+```powershell
+.\scripts\update-images.ps1 `
+  -GatewayVersion GATEWAY_SHA `
+  -UserAuthVersion USER_AUTH_SHA `
+  -ItemVersion ITEM_SHA `
+  -InventoryVersion INVENTORY_SHA `
+  -ProcurementVersion PROCUREMENT_SHA `
+  -SalesVersion SALES_SHA `
+  -WebVersion WEB_SHA
+```
+
+**macOS**
+```shell
+pwsh -File ./scripts/update-images.ps1 \
+  -GatewayVersion GATEWAY_SHA \
+  -UserAuthVersion USER_AUTH_SHA \
+  -ItemVersion ITEM_SHA \
+  -InventoryVersion INVENTORY_SHA \
+  -ProcurementVersion PROCUREMENT_SHA \
+  -SalesVersion SALES_SHA \
+  -WebVersion WEB_SHA
+```
 
 **서비스 구성이 다른 이전 Infra 버전으로 복구**
 
@@ -232,10 +260,27 @@ DB 스키마와 이전 이미지의 호환성 확인 후 위의 '특정 SHA 지�
    export COMPOSE_PROJECT_NAME=PROJECT_NAME
    ```
 
-4. 이미지 복구: 해당 버전의 갱신 스크립트에 복구 대상 SHA를 지정해 실행
-5. 컨테이너 정리: 복구 성공 후 아래 명령 실행 (해당 Compose에 없는 컨테이너 제거)
+4. 이미지 복구: 해당 버전의 갱신 스크립트에 모든 서비스의 복구 대상 SHA를 지정해 실행
+5. 컨테이너 정리: 복구 성공 후 아래 순서로 실행 (해당 Compose에 없는 컨테이너 제거)
 
-같은 터미널에서 실행. 개발용 `-f`를 사용했다면 해당 버전의 같은 파일 조합 적용
+이미지 버전 변수 해제: 터미널에 아래 `*_VERSION` 변수가 설정돼 있다면 `.env.images`보다 우선 적용되므로 정리 전에 해제 (`COMPOSE_PROJECT_NAME`은 유지)
+
+**Windows PowerShell**
+
+```powershell
+Remove-Item Env:GATEWAY_VERSION, Env:USER_AUTH_VERSION, Env:ITEM_VERSION, `
+  Env:INVENTORY_VERSION, Env:PROCUREMENT_VERSION, Env:SALES_VERSION, `
+  Env:WEB_VERSION -ErrorAction SilentlyContinue
+```
+
+**macOS**
+
+```shell
+unset GATEWAY_VERSION USER_AUTH_VERSION ITEM_VERSION \
+  INVENTORY_VERSION PROCUREMENT_VERSION SALES_VERSION WEB_VERSION
+```
+
+같은 터미널에서 정리 명령 실행. 개발용 `-f`를 사용했다면 해당 버전의 같은 파일 조합 적용
 
 ```shell
 docker compose --env-file .env --env-file .env.images up -d --remove-orphans
