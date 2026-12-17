@@ -28,7 +28,7 @@ docker login ghcr.io --username YOUR_GITHUB_USERNAME
 | 환경변수 | 내용 |
 | --- | --- |
 | `GATEWAY_PORT` | 로컬 PC의 Gateway 접속 포트, 기본 `18080` |
-| `WEB_PORT` | 로컬 PC의 웹 접속 포트, 기본 `18000`. 변경 시 `adb reverse`의 PC 쪽 포트도 같은 값으로 변경 |
+| `WEB_PORT` | 로컬 PC의 웹 접속 포트, 기본 `18000` |
 | `CORS_ALLOWED_ORIGINS` | 기본 구성에서는 빈 값 유지. 다른 출처의 웹 개발 서버에서 호출할 때 허용할 Origin 목록 설정 |
 
 **DB와 인증**
@@ -210,7 +210,7 @@ docker compose --env-file .env --env-file .env.images.attempt ps -a
 docker compose --env-file .env --env-file .env.images.attempt logs --tail 100
 ```
 
-원인 수정 후 갱신 명령 재실행. 이전 버전으로 복구하려면 아래 구성에 맞는 절차 사용
+재시도: 실패 원인을 해결한 뒤 `update-images.ps1` 재실행
 
 **현재 Compose 구성에서 이미지 복구**
 
@@ -219,6 +219,13 @@ DB 스키마와 복구할 이미지의 호환성 확인 후, 정상 조합의 SH
 교체값: `GATEWAY_SHA`, `USER_AUTH_SHA`, `ITEM_SHA`, `INVENTORY_SHA`, `PROCUREMENT_SHA`, `SALES_SHA`, `WEB_SHA`를 `.env.images`의 해당 서비스 SHA로 교체
 
 원하는 정상 조합이 기록돼 있지 않다면 별도로 보관한 정상 SHA 사용
+
+별도 프로젝트 (`-p` 사용 시): `COMPOSE_PROJECT_NAME`을 기존 프로젝트 이름으로 설정한 뒤 같은 터미널에서 복구 명령 실행
+
+- **Windows PowerShell**: `$env:COMPOSE_PROJECT_NAME = 'PROJECT_NAME'`
+- **macOS**: `export COMPOSE_PROJECT_NAME=PROJECT_NAME`
+
+`PROJECT_NAME`은 최초 실행 시 `-p`에 지정한 이름으로 교체
 
 **Windows PowerShell**
 ```powershell
@@ -242,48 +249,6 @@ pwsh -File ./scripts/update-images.ps1 \
   -ProcurementVersion PROCUREMENT_SHA \
   -SalesVersion SALES_SHA \
   -WebVersion WEB_SHA
-```
-
-**서비스 구성이 다른 이전 Infra 버전으로 복구**
-
-1. 버전 전환: 같은 폴더에서 복구할 커밋으로 전환
-2. 환경설정: 해당 버전 README에 따라 필수 환경변수 준비, DB 스키마와 복구할 이미지의 호환성 확인
-3. 프로젝트 이름: 최초 실행 시 `-p`를 사용했다면 아래 명령으로 설정. `PROJECT_NAME`은 당시 `-p`에 지정한 프로젝트 이름으로 교체
-
-   **Windows PowerShell**
-   ```powershell
-   $env:COMPOSE_PROJECT_NAME = 'PROJECT_NAME'
-   ```
-
-   **macOS**
-   ```shell
-   export COMPOSE_PROJECT_NAME=PROJECT_NAME
-   ```
-
-4. 이미지 복구: 해당 버전의 갱신 스크립트에 모든 서비스의 복구 대상 SHA를 지정해 실행
-5. 컨테이너 정리: 복구 성공 후 아래 순서로 실행 (해당 Compose에 없는 컨테이너 제거)
-
-이미지 버전 변수 해제: 터미널에 아래 `*_VERSION` 변수가 설정돼 있다면 `.env.images`보다 우선 적용되므로 정리 전에 해제 (`COMPOSE_PROJECT_NAME`은 유지)
-
-**Windows PowerShell**
-
-```powershell
-Remove-Item Env:GATEWAY_VERSION, Env:USER_AUTH_VERSION, Env:ITEM_VERSION, `
-  Env:INVENTORY_VERSION, Env:PROCUREMENT_VERSION, Env:SALES_VERSION, `
-  Env:WEB_VERSION -ErrorAction SilentlyContinue
-```
-
-**macOS**
-
-```shell
-unset GATEWAY_VERSION USER_AUTH_VERSION ITEM_VERSION \
-  INVENTORY_VERSION PROCUREMENT_VERSION SALES_VERSION WEB_VERSION
-```
-
-같은 터미널에서 정리 명령 실행. 개발용 `-f`를 사용했다면 해당 버전의 같은 파일 조합 적용
-
-```shell
-docker compose --env-file .env --env-file .env.images up -d --remove-orphans
 ```
 
 ## Gateway 개발과 검증
