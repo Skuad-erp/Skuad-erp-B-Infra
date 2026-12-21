@@ -87,3 +87,12 @@ jobs:
 
       - name: 커밋별 Docker 이미지 업로드
         run: docker push ghcr.io/skuad-erp/gateway:${{ github.sha }}
+
+  deploy-ec2:
+    name: EC2 서비스 배포
+    needs: publish-image
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    permissions:
+      contents: read
+      id-token: write
+    uses: ./.github/workflows/deploy-ec2.yml
