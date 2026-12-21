@@ -1,0 +1,415 @@
+#!/usr/bin/python3 -I
+"""Deploy one allowlisted application in the SKUad EC2 integration project."""
+import argparse
+from contextlib import contextmanager
+import fcntl
+import http.client
+from ipaddress import IPv4Address
+import json
+import os
+from pathlib import Path
+import re
+import signal
+import stat
+import subprocess
+import sys
+import tempfile
+import time
+
+
+ALLOWED_SERVICES = ("gateway", "user-auth", "item", "inventory", "procurement", "sales")
+PROJECT = "skuad-procurement-ec2"
+NETWORK = f"{PROJECT}_default"
+INFRA = Path("/home/ubuntu/skuad-infra")
+OVERLAY = INFRA / "compose.gateway-web.ec2.yaml"
+LOCK = INFRA / ".codex-image-update.lock"
+STATE_DIR = Path("/var/lib/skuad-service-deploy")
+DOCKER = "/usr/bin/docker"
+COMMAND_ENV = {
+    "HOME": "/root", "PATH": "/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin",
+    "LANG": "C",
+}
+COMPOSE_PREFIX = [
+    "compose", "-p", PROJECT,
+    "--env-file", ".env.procurement.local",
+    "--env-file", ".env.procurement.integration",
+    "--env-file", ".env.sales.verification",
+    "-f", "compose.procurement.local.yaml",
+    "-f", "compose.procurement.integration.yaml",
+    "-f", "compose.sales.verification.yaml",
+]
+SHA = re.compile(r"[0-9a-f]{40}")
+IMAGE_ID = re.compile(r"sha256:[0-9a-f]{64}")
+CONTAINER_ID = re.compile(r"[0-9a-f]{12,64}")
+TOP_LEVEL = re.compile(rb"^[^ \t\r\n#]", re.M)
+SERVICE_LEVEL = re.compile(rb"^ {2}[^ \t\r\n#]", re.M)
+
+
+class DeploymentError(Exception):
+    """A deployment failure whose text is safe to print in CI."""
+
+
+class DeploymentBusy(DeploymentError):
+    pass
+
+
+def docker(arguments, *, action, timeout=5):
+    try:
+        result = subprocess.run(
+            [DOCKER, *arguments], cwd=INFRA, env=COMMAND_ENV,
+            stdin=subprocess.DEVNULL, capture_output=True, encoding="utf-8",
+            errors="replace", timeout=timeout,
+        )
+    except (OSError, subprocess.TimeoutExpired):
+        raise DeploymentError(f"{action} did not complete") from None
+    if result.returncode:
+        # Compose may print interpolated values in error output.
+        raise DeploymentError(f"{action} failed (exit {result.returncode})")
+    return result.stdout.strip()
+
+
+def compose(arguments, *, action, overlay=None, timeout=5):
+    return docker([*COMPOSE_PREFIX, "-f", str(overlay or OVERLAY), *arguments],
+                  action=action, timeout=timeout)
+
+
+def block(data, name, indent, boundary):
+    header = re.compile(rb"^" + b" " * indent + name + rb":[ \t]*(?:#[^\r\n]*)?\r?$", re.M)
+    matches = list(header.finditer(data))
+    if len(matches) != 1:
+        raise DeploymentError("expected one canonical service block in the EC2 overlay")
+    start = matches[0].end()
+    end = boundary.search(data, start)
+    return start, data[start:end.start() if end else len(data)]
+
+
+def file_bytes(path):
+    with os.fdopen(os.open(path, os.O_RDONLY | os.O_NOFOLLOW), "rb") as source:
+        metadata = os.fstat(source.fileno())
+        if not stat.S_ISREG(metadata.st_mode):
+            raise DeploymentError("deployment file is not a regular file")
+        return source.read(), metadata
+
+
+def atomic_write(path, data, *, mode, owner, group, previous=None):
+    fd, name = tempfile.mkstemp(dir=path.parent, prefix=".skuad-deploy-", suffix=".tmp")
+    try:
+        with os.fdopen(fd, "wb") as dest:
+            dest.write(data)
+            dest.flush()
+            os.fchown(dest.fileno(), owner, group)
+            os.fchmod(dest.fileno(), mode)
+            os.fsync(dest.fileno())
+        if previous is not None and file_bytes(path)[0] != previous:
+            raise DeploymentError("EC2 overlay changed during deployment")
+        os.replace(name, path)
+        dir_fd = os.open(path.parent, os.O_RDONLY | os.O_DIRECTORY)
+        try:
+            os.fsync(dir_fd)
+        finally:
+            os.close(dir_fd)
+    finally:
+        Path(name).unlink(missing_ok=True)
+
+
+def replace_overlay(previous, metadata, data):
+    atomic_write(OVERLAY, data, previous=previous, mode=stat.S_IMODE(metadata.st_mode),
+                 owner=metadata.st_uid, group=metadata.st_gid)
+
+
+def image_id(image):
+    found = docker(["image", "inspect", "--format", "{{.Id}}", image],
+                   action="inspecting the local app image")
+    if not IMAGE_ID.fullmatch(found):
+        raise DeploymentError("Docker returned an invalid app image ID")
+    return found
+
+
+def actuator_up(address):
+    connection = http.client.HTTPConnection(address, 8080, timeout=2)
+    try:
+        connection.request("GET", "/actuator/health")
+        response = connection.getresponse()
+        if response.status != 200:
+            return False
+        data = json.loads(response.read(4096))
+        return isinstance(data, dict) and data.get("status") == "UP"
+    except (OSError, http.client.HTTPException, ValueError, RecursionError):
+        return False
+    finally:
+        connection.close()
+
+
+class Deployment:
+    def __init__(self, service):
+        if service not in ALLOWED_SERVICES:
+            raise DeploymentError("service is not on the EC2 deploy allowlist")
+        self.service = service
+        self.image_prefix = f"ghcr.io/skuad-erp/{service}:"
+        self.state_path = STATE_DIR / f"{service}.json"
+
+    def pin(self, data):
+        first, services = block(data, b"services", 0, TOP_LEVEL)
+        second, service_block = block(services, self.service.encode("ascii"), 2, SERVICE_LEVEL)
+        image_line = re.compile(
+            rb"""^ {4}image:[ \t]*(?P<quote>["']?)"""
+            + re.escape(self.image_prefix.encode("ascii"))
+            + rb"""(?P<sha>[0-9a-f]{40})(?P=quote)[ \t]*(?:#[^\r\n]*)?\r?$""",
+            re.M,
+        )
+        matches = list(image_line.finditer(service_block))
+        if len(matches) != 1:
+            raise DeploymentError("expected one SHA-pinned app image in the EC2 overlay")
+        start, end = matches[0].span("sha")
+        return slice(first + second + start, first + second + end)
+
+    def candidate(self, data, sha):
+        slot = self.pin(data)
+        return data[:slot.start] + sha.encode("ascii") + data[slot.stop:]
+
+    def resolved(self, path, image=None):
+        try:
+            config = json.loads(compose(["config", "--format", "json"], overlay=path,
+                                        action="rendering EC2 Compose configuration", timeout=12))
+            resolved_image = config["services"][self.service]["image"]
+        except (ValueError, KeyError, TypeError, RecursionError):
+            raise DeploymentError("Compose did not resolve the app image") from None
+        if not isinstance(resolved_image, str) or (image and resolved_image != image):
+            raise DeploymentError("resolved app image does not match the EC2 overlay pin")
+        return config
+
+    def verify_candidate(self, data, candidate, old_image, new_image):
+        desired = self.resolved(OVERLAY, old_image)
+        desired["services"][self.service]["image"] = new_image
+        with tempfile.NamedTemporaryFile(dir=INFRA, prefix=".skuad-deploy-check-",
+                                         suffix=".yaml") as temporary:
+            temporary.write(candidate)
+            temporary.flush()
+            if self.resolved(Path(temporary.name)) != desired:
+                raise DeploymentError("candidate would change Compose settings beyond the selected image")
+        if file_bytes(OVERLAY)[0] != data:
+            raise DeploymentError("EC2 overlay changed during the Compose check")
+        return desired
+
+    def running_app(self):
+        container = compose(["ps", "-q", self.service], action="looking up the app container")
+        if not CONTAINER_ID.fullmatch(container):
+            raise DeploymentError("expected exactly one running app container")
+        query = (
+            "{{.Config.Image}}|{{.Image}}|{{.State.Running}}"
+            '|{{index .Config.Labels "com.docker.compose.project"}}'
+            '|{{index .Config.Labels "com.docker.compose.service"}}'
+            '|{{with index .NetworkSettings.Networks "' + NETWORK + '"}}{{.IPAddress}}{{end}}'
+        )
+        value = docker(["container", "inspect", "--format", query, container],
+                       action="inspecting the Compose app")
+        fields = value.split("|")
+        if (len(fields) != 6 or fields[2:5] != ["true", PROJECT, self.service]
+                or not IMAGE_ID.fullmatch(fields[1])):
+            raise DeploymentError("running container identity does not match the expected Compose app")
+        try:
+            address = IPv4Address(fields[5])
+        except ValueError:
+            raise DeploymentError("app has no IPv4 address on the Compose project network") from None
+        if not address.is_private or address.is_loopback or address.is_unspecified:
+            raise DeploymentError("app has an unexpected address on the Compose project network")
+        return fields[0], fields[1], str(address)
+
+    def healthy(self, image, content_id):
+        try:
+            name, actual_id, address = self.running_app()
+            return name == image and actual_id == content_id and actuator_up(address)
+        except DeploymentError:
+            return False
+
+    def wait_healthy(self, image, content_id, seconds=100):
+        deadline = time.monotonic() + seconds
+        while not self.healthy(image, content_id):
+            if time.monotonic() >= deadline:
+                raise DeploymentError("app did not report UP on the expected pinned image")
+            time.sleep(2)
+
+    def recreate(self):
+        compose(["up", "-d", "--no-deps", "--force-recreate", "--pull", "never", self.service],
+                action="recreating only the selected app", timeout=40)
+
+    def read_state(self):
+        try:
+            data, metadata = file_bytes(self.state_path)
+        except FileNotFoundError:
+            return None
+        if metadata.st_uid != 0 or stat.S_IMODE(metadata.st_mode) & 0o077:
+            raise DeploymentError("invalid ownership or permissions on app deployment state")
+        try:
+            value = json.loads(data)
+            if set(value) != {"run", "sha", "previous"}:
+                raise ValueError
+            if type(value["run"]) is not int or value["run"] < 1 or not SHA.fullmatch(value["sha"]):
+                raise ValueError
+            if value["previous"] is not None and not SHA.fullmatch(value["previous"]):
+                raise ValueError
+            return value
+        except (ValueError, KeyError, TypeError, RecursionError):
+            raise DeploymentError("invalid app deployment state") from None
+
+    def write_state(self, run, sha, previous=None):
+        self.state_path.parent.mkdir(mode=0o700, exist_ok=True)
+        metadata = self.state_path.parent.lstat()
+        if (not stat.S_ISDIR(metadata.st_mode) or metadata.st_uid != 0
+                or stat.S_IMODE(metadata.st_mode) & 0o077):
+            raise DeploymentError("invalid ownership or permissions on the app state directory")
+        data = json.dumps({"run": run, "sha": sha, "previous": previous}).encode() + b"\n"
+        atomic_write(self.state_path, data, mode=0o600, owner=0, group=0)
+
+    def rollback(self, run, sha, previous, expected=None):
+        current, metadata = file_bytes(OVERLAY)
+        current_sha = current[self.pin(current)].decode("ascii")
+        if current_sha not in {previous, sha} or (expected and current not in expected):
+            raise DeploymentError("EC2 overlay changed; refusing to overwrite it in rollback")
+        image = self.image_prefix + previous
+        prior_id = image_id(image)
+        if current_sha != previous:
+            replace_overlay(current, metadata, self.candidate(current, previous))
+        if not self.healthy(image, prior_id):
+            self.recreate()
+            self.wait_healthy(image, prior_id)
+        self.write_state(run, sha)
+        print(f"Restored {self.service} {previous} and verified UP.", flush=True)
+
+    def recover_pending(self, state):
+        raw, _ = file_bytes(OVERLAY)
+        pinned = raw[self.pin(raw)].decode("ascii")
+        if pinned == state["sha"]:
+            image = self.image_prefix + pinned
+            try:
+                healthy = self.healthy(image, image_id(image))
+            except DeploymentError:
+                healthy = False
+            if healthy:
+                self.write_state(state["run"], pinned)
+                print(f"Recovered completed {self.service} deployment {pinned}.", flush=True)
+                return
+        self.rollback(state["run"], state["sha"], state["previous"])
+
+    def deploy(self, sha, run, *, dry_run):
+        state = self.read_state()
+        if state:
+            if run < state["run"]:
+                raise DeploymentError(f"stale CI run {run}; last accepted run is {state['run']}")
+            if run == state["run"] and sha != state["sha"]:
+                raise DeploymentError(f"CI run {run} was already associated with a different image")
+            if state["previous"] is not None:
+                if dry_run:
+                    raise DeploymentError("a previous deployment has pending recovery")
+                start = time.monotonic()
+                self.recover_pending(state)
+                if time.monotonic() - start > 20:
+                    raise DeploymentError("previous deployment was recovered; retry this CI run")
+                state = self.read_state()
+        current, _ = file_bytes(OVERLAY)
+        previous = current[self.pin(current)].decode("ascii")
+        old_image = self.image_prefix + previous
+        new_image = self.image_prefix + sha
+        old_id = image_id(old_image)
+        if self.running_app()[:2] != (old_image, old_id):
+            raise DeploymentError("active Compose pin and running app image disagree")
+
+        if previous == sha:
+            self.resolved(OVERLAY, old_image)
+            if dry_run:
+                print(f"Dry run {run}: {self.service} {sha} is already pinned; Compose config verified.")
+                return
+            if not state or state["run"] != run:
+                self.write_state(run, sha)
+            self.wait_healthy(old_image, old_id, seconds=15)
+            print(f"{self.service} {sha} is already running and UP.", flush=True)
+            return
+
+        candidate = self.candidate(current, sha)
+        desired = self.verify_candidate(current, candidate, old_image, new_image)
+        if dry_run:
+            print(f"Dry run {run}: {self.service} {previous} -> {sha}; Compose config verified.")
+            return
+
+        self.write_state(run, sha)
+        docker(["pull", new_image], action="pulling the pinned app image", timeout=105)
+        new_id = image_id(new_image)
+        reread, metadata = file_bytes(OVERLAY)
+        if reread != current or self.running_app()[:2] != (old_image, old_id):
+            raise DeploymentError("app deployment changed during the image pull")
+        try:
+            self.write_state(run, sha, previous)
+            replace_overlay(current, metadata, candidate)
+            if self.resolved(OVERLAY) != desired:
+                raise DeploymentError("effective Compose settings changed before app recreation")
+            self.recreate()
+            self.wait_healthy(new_image, new_id)
+            self.write_state(run, sha)
+        except (DeploymentError, OSError, KeyboardInterrupt):
+            try:
+                self.rollback(run, sha, previous, (current, candidate))
+            except (DeploymentError, OSError, KeyboardInterrupt):
+                raise DeploymentError("app deployment failed and rollback requires attention") from None
+            raise DeploymentError("app deployment failed; the previous image was restored") from None
+        print(f"{self.service} {sha} is UP (CI run {run}).", flush=True)
+
+
+@contextmanager
+def deployment_lock(dry_run):
+    flags = os.O_RDONLY if dry_run else os.O_RDWR
+    with os.fdopen(os.open(LOCK, flags | os.O_NOFOLLOW), "rb" if dry_run else "r+b") as lock:
+        if not stat.S_ISREG(os.fstat(lock.fileno()).st_mode):
+            raise DeploymentError("EC2 deploy lock is not a regular file")
+        deadline = time.monotonic() + (5 if dry_run else 95)
+        mode = fcntl.LOCK_SH if dry_run else fcntl.LOCK_EX
+        while True:
+            try:
+                fcntl.flock(lock, mode | fcntl.LOCK_NB)
+                break
+            except BlockingIOError:
+                if time.monotonic() >= deadline:
+                    raise DeploymentBusy("another deployment holds the EC2 deploy lock") from None
+                time.sleep(1)
+        yield
+
+
+def interrupted(_signum, _frame):
+    raise KeyboardInterrupt
+
+
+def main():
+    parser = argparse.ArgumentParser(description="Deploy one SKUad EC2 application.")
+    parser.add_argument("--dry-run", action="store_true", help="verify the candidate Compose config and print the plan")
+    parser.add_argument("service", choices=ALLOWED_SERVICES)
+    parser.add_argument("image_sha")
+    parser.add_argument("run_number")
+    args = parser.parse_args()
+    sha = args.image_sha.lower()
+    if not SHA.fullmatch(sha) or not re.fullmatch(r"[0-9]+", args.run_number):
+        parser.error("expected a 40-character hexadecimal image SHA and a positive CI run number")
+    try:
+        run = int(args.run_number)
+    except ValueError:
+        parser.error("invalid CI run number")
+    if run < 1:
+        parser.error("CI run number must be positive")
+    if os.geteuid() != 0:
+        raise DeploymentError("this command must be run as root")
+    for signum in (signal.SIGTERM, signal.SIGHUP):
+        signal.signal(signum, interrupted)
+    with deployment_lock(args.dry_run):
+        Deployment(args.service).deploy(sha, run, dry_run=args.dry_run)
+
+
+if __name__ == "__main__":
+    try:
+        main()
+    except DeploymentBusy as error:
+        print(f"App deployment: {error}", file=sys.stderr)
+        sys.exit(75)
+    except DeploymentError as error:
+        print(f"App deployment: {error}", file=sys.stderr)
+        sys.exit(1)
+    except (OSError, KeyboardInterrupt):
+        print("App deployment interrupted or unable to access its files.", file=sys.stderr)
+        sys.exit(1)
