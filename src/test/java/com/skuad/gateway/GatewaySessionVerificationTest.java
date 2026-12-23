@@ -7,10 +7,13 @@ import org.junit.jupiter.api.AfterAll;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.extension.ExtendWith;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.ValueSource;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.context.SpringBootTest;
+import org.springframework.boot.test.system.CapturedOutput;
+import org.springframework.boot.test.system.OutputCaptureExtension;
 import org.springframework.boot.test.web.server.LocalServerPort;
 import org.springframework.http.HttpHeaders;
 import org.springframework.security.oauth2.client.OAuth2AuthorizeRequest;
@@ -40,6 +43,7 @@ import static org.assertj.core.api.Assertions.assertThat;
         webEnvironment = SpringBootTest.WebEnvironment.RANDOM_PORT,
         properties = "CORS_ALLOWED_ORIGINS="
 )
+@ExtendWith(OutputCaptureExtension.class)
 class GatewaySessionVerificationTest {
 
     // ACTIVE 계정에 허용되는 보호 경로
@@ -337,6 +341,31 @@ class GatewaySessionVerificationTest {
                 .containsExactly(List.of("Bearer service-token-2"));
     }
 
+    // 요청 ID가 있는 요청은 처리 단계를 순서대로 기록
+    @Test
+    @DisplayName("요청 ID별 처리 단계 기록")
+    void 요청_ID별_처리_단계_기록(CapturedOutput output) {
+        requestWithId("trace-1").expectStatus().isNoContent();
+
+        assertThat(output.getOut()).containsSubsequence(
+                "requestId=trace-1 stage=RECEIVED",
+                "requestId=trace-1 stage=TOKEN_VERIFIED",
+                "requestId=trace-1 stage=SESSION_VERIFY_SENT",
+                "requestId=trace-1 stage=SESSION_VERIFIED"
+        );
+    }
+
+    // 요청 ID가 없거나 허용 형식이 아니면 기록 없이 정상 처리
+    @Test
+    @DisplayName("요청 ID가 없거나 형식이 다른 요청의 기록 생략")
+    void 요청_ID가_없거나_형식이_다른_요청의_기록_생략(CapturedOutput output) {
+        requestProtected(AUTH.token()).expectStatus().isNoContent();
+        requestWithId("trace 2").expectStatus().isNoContent();
+        requestWithId("a".repeat(65)).expectStatus().isNoContent();
+
+        assertThat(output.getOut()).doesNotContain("요청 추적");
+    }
+
     // PENDING 계정의 허용 경로도 로그인 세션 확인 후 전달
     @Test
     @DisplayName("PENDING 허용 경로의 세션 확인 후 전달")
@@ -378,6 +407,14 @@ class GatewaySessionVerificationTest {
     private WebTestClient.ResponseSpec requestProtected(String token) {
         return client.get().uri(PROTECTED_PATH)
                 .headers(headers -> headers.setBearerAuth(token))
+                .exchange();
+    }
+
+    // 요청 ID를 포함한 보호 API 호출
+    private WebTestClient.ResponseSpec requestWithId(String requestId) {
+        return client.get().uri(PROTECTED_PATH)
+                .headers(headers -> headers.setBearerAuth(AUTH.token()))
+                .header("X-Request-ID", requestId)
                 .exchange();
     }
 

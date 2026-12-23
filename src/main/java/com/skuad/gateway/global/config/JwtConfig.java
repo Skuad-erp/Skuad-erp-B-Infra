@@ -7,6 +7,7 @@ import io.netty.channel.ChannelOption;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Configuration;
+import org.springframework.http.HttpStatus;
 import org.springframework.http.client.reactive.ReactorClientHttpConnector;
 import org.springframework.security.oauth2.core.DelegatingOAuth2TokenValidator;
 import org.springframework.security.oauth2.jose.jws.SignatureAlgorithm;
@@ -21,6 +22,7 @@ import reactor.netty.http.client.HttpClient;
 
 import java.text.ParseException;
 import java.time.Duration;
+import java.util.concurrent.atomic.AtomicReference;
 
 // Access 토큰의 서명, 발급자와 필수 클레임 검증 설정
 @Configuration
@@ -37,18 +39,28 @@ public class JwtConfig {
                 .option(ChannelOption.CONNECT_TIMEOUT_MILLIS, 2000)
                 .responseTimeout(Duration.ofSeconds(10));
 
+        // 진행 중인 JWKS 조회: 동시 요청이 각자 조회하지 않고 같은 결과를 함께 기다림
+        AtomicReference<Mono<String>> inProgress = new AtomicReference<>();
+
         // JWKS 조회용 WebClient 생성 (연결 및 응답 읽기 제한 적용)
         WebClient jwksWebClient = WebClient.builder()
                 // 앞에서 제한 시간을 설정한 HttpClient를 JWKS 조회에 사용하기 위해 연결
                 .clientConnector(new ReactorClientHttpConnector(jwksHttpClient))
                 // JWKS 응답 검사와 조회 오류 처리를 위한 필터 연결
-                .filter((request, next) ->
-                        // User/Auth에 공개키 조회 요청 전송
-                        next.exchange(request)
-                                // 응답 상태와 JWK Set 형식 검사
-                                .flatMap(this::validateJwksResponse)
-                                // 연결 실패, HTTP 오류와 본문 검사 실패를 JWKS 조회 장애로 변환
-                                .onErrorMap(JwksUnavailableException::new))
+                .filter((request, next) -> Mono.defer(() -> inProgress.updateAndGet(current -> current != null
+                                ? current
+                                // User/Auth에 공개키 조회 요청 전송
+                                : next.exchange(request)
+                                        // 응답 상태와 JWK Set 형식 검사
+                                        .flatMap(this::validateJwksResponse)
+                                        // 연결 실패, HTTP 오류와 본문 검사 실패를 JWKS 조회 장애로 변환
+                                        .onErrorMap(JwksUnavailableException::new)
+                                        // 조회 결과 전달 전 진행 상태 정리 (실패 직후 새 조회 허용)
+                                        .doOnTerminate(() -> inProgress.set(null))
+                                        // 개별 요청이 대기를 끝내도 공유 조회 유지
+                                        .cache()))
+                        // 검사한 JWKS 본문을 요청별 응답에 담아 JwtDecoder에 전달
+                        .map(body -> ClientResponse.create(HttpStatus.OK).body(body).build()))
                 .build();
 
         // 지정한 JWKS 주소에서 공개키를 조회하는 JwtDecoder 생성
@@ -74,8 +86,8 @@ public class JwtConfig {
                 .onErrorResume(this::propagateJwksFailure);
     }
 
-    // JWKS 응답 검사 후 읽은 본문을 다시 담아 반환 (검사 실패 시 예외 전달)
-    private Mono<ClientResponse> validateJwksResponse(ClientResponse response) {
+    // JWKS 응답 검사 후 읽은 본문 반환 (검사 실패 시 예외 전달)
+    private Mono<String> validateJwksResponse(ClientResponse response) {
         // JWKS 서버의 HTTP 4xx와 5xx 응답 확인
         if (response.statusCode().isError()) {
             // HTTP 응답 정보를 포함하는 예외 반환
@@ -95,8 +107,7 @@ public class JwtConfig {
                         return Mono.error(exception);
                     }
 
-                    // 검사 목적으로 읽었던 JWKS 본문을 응답에 다시 담아 JwtDecoder에 전달
-                    return Mono.just(response.mutate().body(body).build());
+                    return Mono.just(body);
                 });
     }
 

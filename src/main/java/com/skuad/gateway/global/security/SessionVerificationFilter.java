@@ -1,5 +1,7 @@
 package com.skuad.gateway.global.security;
 
+import com.skuad.gateway.global.logging.RequestTraceFilter;
+import com.skuad.gateway.global.logging.RequestTraceFilter.Stage;
 import lombok.RequiredArgsConstructor;
 import org.springframework.security.core.context.ReactiveSecurityContextHolder;
 import org.springframework.security.core.context.SecurityContext;
@@ -44,14 +46,18 @@ public class SessionVerificationFilter implements WebFilter {
         // sid는 UserJwtValidator에서 양의 Long 또는 Integer로 검증된 값
         long sid = ((Number) jwt.getClaims().get("sid")).longValue();
 
-        return sessionVerificationClient.verify(sid, jwt.getSubject())
-                .flatMap(valid -> valid
-                        // 유효 세션: 원래 사용자 Authorization 헤더를 유지한 채 대상 서비스로 전달
-                        ? chain.filter(exchange)
-                        // 무효 세션: 무효 Access 토큰과 같은 401과 invalid_token 인증 헤더 반환
-                        : exceptionHandler.commence(
-                                exchange,
-                                new InvalidBearerTokenException("로그인 세션이 유효하지 않습니다.")
-                        ));
+        return Mono.deferContextual(context -> {
+            RequestTraceFilter.record(context, Stage.TOKEN_VERIFIED);
+            return sessionVerificationClient.verify(sid, jwt.getSubject())
+                    .doOnNext(valid -> RequestTraceFilter.record(context, Stage.SESSION_VERIFIED))
+                    .flatMap(valid -> valid
+                            // 유효 세션: 원래 사용자 Authorization 헤더를 유지한 채 대상 서비스로 전달
+                            ? chain.filter(exchange)
+                            // 무효 세션: 무효 Access 토큰과 같은 401과 invalid_token 인증 헤더 반환
+                            : exceptionHandler.commence(
+                                    exchange,
+                                    new InvalidBearerTokenException("로그인 세션이 유효하지 않습니다.")
+                            ));
+        });
     }
 }

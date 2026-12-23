@@ -1,14 +1,18 @@
 package com.skuad.gateway.global.security;
 
 import com.skuad.gateway.global.exception.SessionVerificationUnavailableException;
+import com.skuad.gateway.global.logging.RequestTraceFilter;
+import com.skuad.gateway.global.logging.RequestTraceFilter.Stage;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.MediaType;
+import org.springframework.http.client.reactive.ReactorClientHttpConnector;
 import org.springframework.security.oauth2.client.OAuth2AuthorizeRequest;
 import org.springframework.security.oauth2.client.ReactiveOAuth2AuthorizedClientManager;
 import org.springframework.stereotype.Component;
 import org.springframework.web.reactive.function.client.WebClient;
 import reactor.core.publisher.Mono;
+import reactor.netty.http.client.HttpClient;
 import tools.jackson.databind.JsonNode;
 
 import java.time.Duration;
@@ -42,7 +46,15 @@ public class SessionVerificationClient {
             @Value("${app.auth.session-verify-uri}") String verifyUri    // application.yaml에서 주입
     ) {
         this.authorizedClientManager = authorizedClientManager;
-        this.webClient = WebClient.builder().build();
+        this.webClient = WebClient.builder()
+                // 연결 확보 후 요청을 보내기 직전의 시각 기록
+                .clientConnector(new ReactorClientHttpConnector(HttpClient.create()
+                        .compress(true)
+                        .doOnRequest((request, connection) -> RequestTraceFilter.record(
+                                request.currentContextView(),
+                                Stage.SESSION_VERIFY_SENT
+                        ))))
+                .build();
         this.verifyUri = verifyUri;
     }
 
