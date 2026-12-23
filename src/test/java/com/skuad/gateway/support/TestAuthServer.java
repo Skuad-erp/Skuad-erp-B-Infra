@@ -60,6 +60,12 @@ public class TestAuthServer implements AutoCloseable {
     // JWKS 응답 본문: 지정하지 않으면 테스트용 공개키 반환
     private final AtomicReference<String> jwksBody = new AtomicReference<>();
 
+    // JWKS 응답 지연: 동시 조회와 느린 응답 재현에 사용
+    private final AtomicReference<Duration> jwksDelay = new AtomicReference<>(Duration.ZERO);
+
+    // 받은 JWKS 조회 수: 동시 요청의 조회 결과 공유 확인에 사용
+    private final AtomicInteger jwksRequests = new AtomicInteger();
+
     // 서비스 토큰 발급 응답 상태: 발급 실패 재현에 사용
     private final AtomicInteger tokenStatus = new AtomicInteger(200);
 
@@ -115,6 +121,16 @@ public class TestAuthServer implements AutoCloseable {
         jwksBody.set(body);
     }
 
+    // JWKS 응답 지연 지정
+    public void setJwksDelay(Duration delay) {
+        jwksDelay.set(delay);
+    }
+
+    // 받은 JWKS 조회 수 조회
+    public int jwksRequests() {
+        return jwksRequests.get();
+    }
+
     // 서비스 토큰 발급 응답의 HTTP 상태와 유효기간(초) 지정
     public void setServiceTokenResponse(int status, long expiresIn) {
         tokenStatus.set(status);
@@ -150,6 +166,8 @@ public class TestAuthServer implements AutoCloseable {
     // 응답 설정, 발급 토큰 번호와 요청 기록을 기본 상태로 초기화 (유효 세션, 정상 발급, 지연 없음)
     public void reset() {
         setJwksResponse(200, null);
+        setJwksDelay(Duration.ZERO);
+        jwksRequests.set(0);
         issuedTokens.set(0);
         setServiceTokenResponse(200, DEFAULT_TOKEN_EXPIRES_IN);
         setServiceTokenDelay(Duration.ZERO);
@@ -179,8 +197,14 @@ public class TestAuthServer implements AutoCloseable {
         return sign(claims -> {}, KEY_ID, generateKey(), null);
     }
 
-    // JWKS 공개키 응답 (지정한 장애 상태가 있으면 본문 없이 해당 상태 반환)
+    // JWKS 조회 수 기록 후 지정한 지연을 두고 응답
     private Mono<Void> jwks(HttpServerResponse response) {
+        jwksRequests.incrementAndGet();
+        return Mono.delay(jwksDelay.get()).then(Mono.defer(() -> respondJwks(response)));
+    }
+
+    // JWKS 공개키 응답 (지정한 장애 상태가 있으면 본문 없이 해당 상태 반환)
+    private Mono<Void> respondJwks(HttpServerResponse response) {
         int status = jwksStatus.get();
         if (status != 200) {
             return response.status(status).send().then();
