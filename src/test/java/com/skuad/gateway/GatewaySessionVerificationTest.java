@@ -1,5 +1,6 @@
 package com.skuad.gateway;
 
+import com.skuad.gateway.global.security.SessionVerificationClient;
 import com.skuad.gateway.support.TestAuthServer;
 import com.skuad.gateway.support.TestAuthServer.RecordedRequest;
 import org.junit.jupiter.api.AfterAll;
@@ -12,12 +13,17 @@ import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.boot.test.web.server.LocalServerPort;
 import org.springframework.http.HttpHeaders;
+import org.springframework.security.oauth2.client.OAuth2AuthorizeRequest;
+import org.springframework.security.oauth2.client.OAuth2AuthorizedClient;
+import org.springframework.security.oauth2.client.ReactiveOAuth2AuthorizedClientManager;
 import org.springframework.security.oauth2.client.ReactiveOAuth2AuthorizedClientService;
 import org.springframework.test.context.DynamicPropertyRegistry;
 import org.springframework.test.context.DynamicPropertySource;
 import org.springframework.test.web.reactive.server.WebTestClient;
+import reactor.core.publisher.Flux;
 import reactor.netty.DisposableServer;
 import reactor.netty.http.server.HttpServer;
+import reactor.test.StepVerifier;
 
 import java.nio.charset.StandardCharsets;
 import java.time.Duration;
@@ -25,6 +31,7 @@ import java.util.Base64;
 import java.util.List;
 import java.util.Queue;
 import java.util.concurrent.ConcurrentLinkedQueue;
+import java.util.concurrent.TimeoutException;
 
 import static org.assertj.core.api.Assertions.assertThat;
 
@@ -61,6 +68,14 @@ class GatewaySessionVerificationTest {
     // 발급된 서비스 토큰 저장소: 테스트마다 저장된 토큰을 지워 발급부터 검증
     @Autowired
     private ReactiveOAuth2AuthorizedClientService authorizedClients;
+
+    // 서비스 토큰 관리자 (세션 확인에 사용하는 실제 Gateway 빈)
+    @Autowired
+    private ReactiveOAuth2AuthorizedClientManager authorizedClientManager;
+
+    // 로그인 세션 확인 클라이언트 (동시 발급 후 요청별 세션 확인에 사용)
+    @Autowired
+    private SessionVerificationClient sessionVerificationClient;
 
     // Gateway 호출 클라이언트
     private WebTestClient client;
@@ -196,6 +211,132 @@ class GatewaySessionVerificationTest {
                 );
     }
 
+    // 토큰이 없거나 갱신이 필요한 상태에서 동시 요청 100건의 발급 결과 공유
+    @ParameterizedTest
+    @ValueSource(booleans = {false, true})
+    @DisplayName("동시 요청 100건의 서비스 토큰 발급 또는 갱신 1회")
+    void 동시_요청_100건의_서비스_토큰_발급_또는_갱신_1회(boolean renew) {
+        OAuth2AuthorizeRequest request = serviceTokenRequest();
+        if (renew) {
+            AUTH.setServiceTokenResponse(200, 30);
+            assertThat(authorizedClientManager.authorize(request).block(Duration.ofSeconds(8))).isNotNull();
+            AUTH.setServiceTokenResponse(200, 300);
+            AUTH.tokenRequests().clear();
+        }
+
+        AUTH.setServiceTokenDelay(Duration.ofMillis(250));
+        List<String> tokens = Flux.range(0, 100)
+                .flatMap(index -> authorizedClientManager.authorize(request), 100)
+                .map(authorized -> authorized.getAccessToken().getTokenValue())
+                .collectList()
+                .block(Duration.ofSeconds(8));
+
+        assertThat(AUTH.tokenRequests()).hasSize(1);
+        assertThat(tokens).hasSize(100).containsOnly(renew ? "service-token-2" : "service-token-1");
+    }
+
+    // 같은 등록 ID로 들어온 서로 다른 호출 주체의 발급 결과 분리
+    @Test
+    @DisplayName("같은 등록 ID의 다른 호출 주체는 발급 결과 분리")
+    void 같은_등록_ID의_다른_호출_주체는_발급_결과_분리() {
+        AUTH.setServiceTokenDelay(Duration.ofMillis(150));
+        OAuth2AuthorizeRequest otherRequest = OAuth2AuthorizeRequest.withClientRegistrationId("user-auth")
+                .principal("other-gateway")
+                .build();
+
+        List<String> tokens = Flux.just(serviceTokenRequest(), otherRequest)
+                .flatMap(authorizedClientManager::authorize)
+                .map(authorized -> authorized.getAccessToken().getTokenValue())
+                .collectList()
+                .block(Duration.ofSeconds(8));
+
+        assertThat(AUTH.tokenRequests()).hasSize(2);
+        assertThat(tokens).containsExactlyInAnyOrder("service-token-1", "service-token-2");
+    }
+
+    // 동시 발급 결과를 공유한 뒤 세션 ID별 로그인 상태 확인
+    @Test
+    @DisplayName("공유 발급 성공 후 각 요청의 로그인 세션 확인")
+    void 공유_발급_성공_후_각_요청의_로그인_세션_확인() {
+        AUTH.setServiceTokenDelay(Duration.ofMillis(150));
+
+        StepVerifier.create(Flux.range(11, 8)
+                        .flatMap(sid -> sessionVerificationClient.verify(sid, "BR002")))
+                .expectNext(true, true, true, true, true, true, true, true)
+                .expectComplete()
+                .verify(Duration.ofSeconds(5));
+
+        assertThat(AUTH.tokenRequests()).hasSize(1);
+        assertThat(AUTH.sessionRequests())
+                .hasSize(8)
+                .allSatisfy(request -> assertThat(request.authorization()).containsExactly("Bearer service-token-1"));
+        assertThat(AUTH.sessionRequests())
+                .extracting(RecordedRequest::body)
+                .doesNotHaveDuplicates();
+    }
+
+    // 개별 요청의 시간 초과 후에도 공유 발급 완료와 저장된 토큰 재사용
+    @Test
+    @DisplayName("요청 시간 초과 후 공유 발급 완료 및 기존 토큰 재사용")
+    void 요청_시간_초과_후_공유_발급_완료와_토큰_재사용() {
+        AUTH.setServiceTokenDelay(Duration.ofMillis(1_600));
+
+        expectSessionServiceUnavailable();
+        assertThat(AUTH.sessionRequests()).isEmpty();
+
+        OAuth2AuthorizedClient stored = Flux.interval(Duration.ofMillis(25))
+                .concatMap(tick -> authorizedClients.<OAuth2AuthorizedClient>loadAuthorizedClient("user-auth", "gateway"))
+                .next()
+                .block(Duration.ofSeconds(6));
+        assertThat(stored).isNotNull();
+
+        requestProtected(AUTH.token()).expectStatus().isNoContent();
+
+        assertThat(AUTH.tokenRequests()).hasSize(1);
+        assertThat(AUTH.sessionRequests())
+                .extracting(RecordedRequest::authorization)
+                .containsExactly(List.of("Bearer service-token-1"));
+    }
+
+    // 첫 실패 신호를 받자마자 요청해도 실패 결과 재사용 없이 재발급
+    @Test
+    @DisplayName("서비스 토큰 발급 실패 직후 재발급")
+    void 서비스_토큰_발급_실패_직후_재발급() {
+        OAuth2AuthorizeRequest request = serviceTokenRequest();
+        AUTH.setServiceTokenResponse(401, 300);
+
+        StepVerifier.create(authorizedClientManager.authorize(request)
+                        .onErrorResume(error -> {
+                            AUTH.setServiceTokenResponse(200, 300);
+                            return authorizedClientManager.authorize(request);
+                        })
+                        .map(authorized -> authorized.getAccessToken().getTokenValue()))
+                .expectNext("service-token-1")
+                .expectComplete()
+                .verify(Duration.ofSeconds(8));
+
+        assertThat(AUTH.tokenRequests()).hasSize(2);
+    }
+
+    // 공유 발급의 5초 제한 이후 진행 상태 정리와 다음 요청의 정상 처리
+    @Test
+    @DisplayName("공유 발급 제한 시간 초과 후 재발급")
+    void 공유_발급_제한_시간_초과_후_재발급() {
+        AUTH.setServiceTokenDelay(Duration.ofSeconds(10));
+
+        StepVerifier.create(authorizedClientManager.authorize(serviceTokenRequest()))
+                .expectError(TimeoutException.class)
+                .verify(Duration.ofSeconds(8));
+
+        AUTH.setServiceTokenDelay(Duration.ZERO);
+        requestProtected(AUTH.token()).expectStatus().isNoContent();
+
+        assertThat(AUTH.tokenRequests()).hasSize(2);
+        assertThat(AUTH.sessionRequests())
+                .extracting(RecordedRequest::authorization)
+                .containsExactly(List.of("Bearer service-token-2"));
+    }
+
     // PENDING 계정의 허용 경로도 로그인 세션 확인 후 전달
     @Test
     @DisplayName("PENDING 허용 경로의 세션 확인 후 전달")
@@ -238,6 +379,13 @@ class GatewaySessionVerificationTest {
         return client.get().uri(PROTECTED_PATH)
                 .headers(headers -> headers.setBearerAuth(token))
                 .exchange();
+    }
+
+    // 세션 확인과 동일한 등록 ID와 호출 주체로 서비스 토큰 요청 구성
+    private OAuth2AuthorizeRequest serviceTokenRequest() {
+        return OAuth2AuthorizeRequest.withClientRegistrationId("user-auth")
+                .principal("gateway")
+                .build();
     }
 
     // 세션 확인 불가의 공통 503 응답과 대상 서비스 미전달 검증
